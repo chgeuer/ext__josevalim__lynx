@@ -163,6 +163,21 @@ def «last/1» (subject : Term) : Except Exception Term :=
     | none => badarg
   | none => badarg
 
+/-- Return a copy of a byte-aligned binary, or raise `badarg`. -/
+@[expose] def «copy/1» : Term → Except Exception Term
+  | subject@(.bitstring _ 0 _) => .ok subject
+  | _ => .error (.error (.atom "badarg"))
+
+/-- Return the `N`-fold concatenation of a byte-aligned binary (`N ≥ 0`), or raise `badarg`. -/
+@[expose] def «copy/2» (subject count : Term) : Except Exception Term :=
+  match subject, count with
+  | .bitstring bytes 0 _, .integer n =>
+    if 0 ≤ n then
+      .ok (.bitstring ⟨(List.replicate n.toNat bytes.data.toList).flatten.toArray⟩ 0
+        (Term.Bitstring.valid_aligned _))
+    else .error (.error (.atom "badarg"))
+  | _, _ => .error (.error (.atom "badarg"))
+
 end Erlang.binary
 
 namespace Erlang.binary
@@ -412,5 +427,124 @@ theorem encode_unsigned_bytes (n : Nat) :
   refine ⟨(unsignedBytes (n + 1) n).reverse, by simpa using value.2, ?_, ?_⟩
   · simp [«encode_unsigned/1», binary_eq, Int.not_lt.mpr (Int.natCast_nonneg n)]
   · simpa [List.foldl_reverse] using value.1
+
+private theorem list_replicate_flatten_length (n : Nat) (bytes : List UInt8) :
+    (List.replicate n bytes).flatten.length = n * bytes.length := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    simp [List.replicate_succ, List.flatten_cons, List.length_append, ih, Nat.succ_mul]
+    omega
+
+/-- Copying an aligned binary returns an equal aligned binary. -/
+theorem copy_aligned (bytes : ByteArray) (valid : Term.Bitstring.Valid bytes 0) :
+    «copy/1» (.bitstring bytes 0 valid) = .ok (.bitstring bytes 0 valid) := rfl
+
+/-- Unaligned bitstrings are rejected by `copy/1` with `badarg`. -/
+theorem copy_unaligned (bytes : ByteArray) (lastBits : Fin 8) (unaligned : lastBits ≠ 0)
+    (valid : Term.Bitstring.Valid bytes lastBits) :
+    «copy/1» (.bitstring bytes lastBits valid) = .error (.error (.atom "badarg")) := by
+  rcases lastBits with ⟨_ | k, hk⟩
+  · exact absurd (Fin.ext rfl) unaligned
+  · simp [«copy/1»]
+
+/-- Non-binaries are rejected by `copy/1` with `badarg`. -/
+theorem copy_nonbinary (subject : Term)
+    (notBitstring : ∀ bytes lastBits valid, subject ≠ .bitstring bytes lastBits valid) :
+    «copy/1» subject = .error (.error (.atom "badarg")) := by
+  cases subject <;> simp only [«copy/1»]
+  exact absurd rfl (notBitstring _ _ _)
+
+/-- Copying an aligned binary `n` times produces its `n`-fold byte repetition. -/
+theorem copy_two_aligned (bytes : ByteArray) (valid : Term.Bitstring.Valid bytes 0) (n : Nat) :
+    «copy/2» (.bitstring bytes 0 valid) (.integer n) =
+      .ok (.bitstring ⟨(List.replicate n bytes.data.toList).flatten.toArray⟩ 0
+        (Term.Bitstring.valid_aligned _)) := by
+  simp [«copy/2», Int.natCast_nonneg n]
+
+/-- Copying an aligned binary zero times returns the empty binary. -/
+theorem copy_two_zero (bytes : ByteArray) (valid : Term.Bitstring.Valid bytes 0) :
+    «copy/2» (.bitstring bytes 0 valid) (.integer 0) =
+      .ok (.bitstring ⟨#[]⟩ 0 (Term.Bitstring.valid_aligned _)) := by
+  simp [«copy/2»]
+
+/-- Copying an aligned binary once returns the original binary. -/
+theorem copy_two_one (bytes : ByteArray) (valid : Term.Bitstring.Valid bytes 0) :
+    «copy/2» (.bitstring bytes 0 valid) (.integer 1) = .ok (.bitstring bytes 0 valid) := by
+  cases bytes
+  simp [«copy/2»]
+
+/-- `copy/1` and `copy/2` with count `1` agree on every term. -/
+theorem copy_one_eq_copy_two (subject : Term) :
+    «copy/1» subject = «copy/2» subject (.integer 1) := by
+  cases subject with
+  | bitstring bytes lastBits valid =>
+    rcases lastBits with ⟨_ | k, hk⟩
+    · change «copy/1» (.bitstring bytes 0 valid) = «copy/2» (.bitstring bytes 0 valid) (.integer 1)
+      rw [copy_aligned, copy_two_one]
+    · have unaligned : (⟨k + 1, hk⟩ : Fin 8) ≠ 0 := by intro h; cases h
+      rw [copy_unaligned bytes _ unaligned valid]
+      simp [«copy/2»]
+  | _ => simp [«copy/1», «copy/2»]
+
+/-- Copying `n + 1` times prepends one copy of the bytes to `n` copies. -/
+theorem copy_two_succ (bytes : ByteArray) (valid : Term.Bitstring.Valid bytes 0) (n : Nat) :
+    ∃ rest : ByteArray,
+      «copy/2» (.bitstring bytes 0 valid) (.integer n) =
+        .ok (.bitstring rest 0 (Term.Bitstring.valid_aligned _)) ∧
+      «copy/2» (.bitstring bytes 0 valid) (.integer ((n + 1 : Nat) : Int)) =
+        .ok (.bitstring (bytes ++ rest) 0 (Term.Bitstring.valid_aligned _)) := by
+  refine ⟨⟨(List.replicate n bytes.data.toList).flatten.toArray⟩, copy_two_aligned bytes valid n, ?_⟩
+  rw [copy_two_aligned bytes valid (n + 1)]
+  have eqBytes : (⟨(List.replicate (n + 1) bytes.data.toList).flatten.toArray⟩ : ByteArray) =
+      bytes ++ ⟨(List.replicate n bytes.data.toList).flatten.toArray⟩ := by
+    apply ByteArray.ext
+    simp [List.replicate_succ, List.flatten_cons, ByteArray.data_append]
+  simp [eqBytes]
+
+/-- The byte size of `copy/2` on an aligned binary is `n * bytes.size`. -/
+theorem copy_two_size (bytes : ByteArray) (valid : Term.Bitstring.Valid bytes 0) (n : Nat) :
+    ∃ copied : ByteArray,
+      «copy/2» (.bitstring bytes 0 valid) (.integer n) =
+        .ok (.bitstring copied 0 (Term.Bitstring.valid_aligned _)) ∧
+      copied.size = n * bytes.size := by
+  refine ⟨⟨(List.replicate n bytes.data.toList).flatten.toArray⟩, copy_two_aligned bytes valid n, ?_⟩
+  change ((List.replicate n bytes.data.toList).flatten.toArray).size = n * bytes.data.size
+  simp
+
+/-- Negative copy counts raise `badarg`. -/
+theorem copy_two_negative (subject : Term) (n : Int) (neg : n < 0) :
+    «copy/2» subject (.integer n) = .error (.error (.atom "badarg")) := by
+  cases subject with
+  | bitstring bytes lastBits valid =>
+    rcases lastBits with ⟨_ | k, hk⟩
+    · change «copy/2» (.bitstring bytes 0 valid) (.integer n) = .error (.error (.atom "badarg"))
+      simp [«copy/2», Int.not_le.mpr neg]
+    · simp [«copy/2»]
+  | _ => simp [«copy/2»]
+
+/-- Non-integer copy counts raise `badarg`. -/
+theorem copy_two_noninteger (subject count : Term) (notInt : ∀ n, count ≠ .integer n) :
+    «copy/2» subject count = .error (.error (.atom "badarg")) := by
+  cases subject with
+  | bitstring bytes lastBits valid =>
+    cases count <;> simp only [«copy/2»]
+    exact absurd rfl (notInt _)
+  | _ => cases count <;> simp [«copy/2»]
+
+/-- Unaligned bitstrings are rejected by `copy/2` with `badarg`. -/
+theorem copy_two_unaligned (bytes : ByteArray) (lastBits : Fin 8) (unaligned : lastBits ≠ 0)
+    (valid : Term.Bitstring.Valid bytes lastBits) (count : Term) :
+    «copy/2» (.bitstring bytes lastBits valid) count = .error (.error (.atom "badarg")) := by
+  rcases lastBits with ⟨_ | k, hk⟩
+  · exact absurd (Fin.ext rfl) unaligned
+  · simp [«copy/2»]
+
+/-- Non-binaries are rejected by `copy/2` with `badarg`. -/
+theorem copy_two_nonbinary (subject count : Term)
+    (notBitstring : ∀ bytes lastBits valid, subject ≠ .bitstring bytes lastBits valid) :
+    «copy/2» subject count = .error (.error (.atom "badarg")) := by
+  cases subject <;> simp only [«copy/2»]
+  exact absurd rfl (notBitstring _ _ _)
 
 end Erlang.binary

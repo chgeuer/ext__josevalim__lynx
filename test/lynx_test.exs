@@ -179,6 +179,57 @@ defmodule LynxTest do
       assert [%{status: :ok, diagnostics: []}, %{status: :ok, diagnostics: []}] =
                Lynx.verify(binary, laws, cache: false)
     end
+
+    test "verifies laws calling :binary.copy/1,2" do
+      {:module, _module, binary, _} =
+        defmodule BinaryCopyBifs do
+          @compile :debug_info
+
+          def copy_one_requires(bin), do: is_binary(bin)
+          def copy_one_ensures(bin), do: :binary.copy(bin) === bin
+
+          def copy_two_literal,
+            do: :binary.copy("ab", 3) === "ababab" and :binary.copy("ab", 0) === ""
+
+          def copy_one_vs_two_ensures(bin), do: :binary.copy(bin, 1) === :binary.copy(bin)
+        end
+
+      laws = [
+        %{
+          name: {:copy_one_identity, [Lynx.var(:bin)]},
+          requires: :copy_one_requires,
+          ensures: :copy_one_ensures,
+          proof: ~LEAN"""
+          cases bin with
+          | bitstring bytes lastBits valid =>
+            rcases lastBits with ⟨_ | k, hk⟩
+            · simp [«copy_one_ensures/1», Erlang.binary.«copy/1»]
+            · simp [«copy_one_requires/1», Erlang.erlang.«is_binary/1»] at requires
+          | _ => simp [«copy_one_requires/1», Erlang.erlang.«is_binary/1»] at requires
+          """
+        },
+        %{name: {:copy_two_literal_law, []}, ensures: :copy_two_literal, proof: "rfl"},
+        %{
+          name: {:copy_one_vs_two, [Lynx.var(:bin)]},
+          requires: :copy_one_requires,
+          ensures: :copy_one_vs_two_ensures,
+          proof: ~LEAN"""
+          cases bin with
+          | bitstring bytes lastBits valid =>
+            rcases lastBits with ⟨_ | k, hk⟩
+            · simp [«copy_one_vs_two_ensures/1», Erlang.binary.«copy/1»,
+                Erlang.binary.copy_two_one]
+            · simp [«copy_one_requires/1», Erlang.erlang.«is_binary/1»] at requires
+          | _ => simp [«copy_one_requires/1», Erlang.erlang.«is_binary/1»] at requires
+          """
+        }
+      ]
+
+      assert [
+               %{module: "Elixir.LynxTest.BinaryCopyBifs", status: :ok, diagnostics: []},
+               %{module: "Elixir.LynxTest.BinaryCopyBifs._laws", status: :ok, diagnostics: []}
+             ] = Lynx.verify(binary, laws, cache: false)
+    end
   end
 
   describe "~LEAN" do
