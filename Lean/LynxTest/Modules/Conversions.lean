@@ -433,6 +433,87 @@ private meta def listToBitstringCases : List (Term × String) := [
 #guard listToBitstringCases.all fun (input, expected) =>
   renderBitstringResult (Erlang.erlang.«list_to_bitstring/1» input) == expected
 
+/-! ### `list_to_tuple/1` properties and OTP 29.1 differential checks -/
+
+theorem list_to_tuple_tuple_to_list (elements : Array Term) :
+    (Erlang.erlang.«tuple_to_list/1» (.tuple elements) >>= Erlang.erlang.«list_to_tuple/1») =
+      .ok (.tuple elements) :=
+  Erlang.erlang.list_to_tuple_tuple_to_list elements
+
+theorem tuple_to_list_list_to_tuple (elements : List Term) :
+    (Erlang.erlang.«list_to_tuple/1» (Term.list elements) >>= Erlang.erlang.«tuple_to_list/1») =
+      .ok (Term.list elements) :=
+  Erlang.erlang.tuple_to_list_list_to_tuple elements
+
+theorem list_to_tuple_rejects_improper_or_non_list {value : Term}
+    (improper : Term.properList? value = none) :
+    Erlang.erlang.«list_to_tuple/1» value = .error (.error (.atom "badarg")) :=
+  Erlang.erlang.list_to_tuple_badarg improper
+
+private meta def tupleMatches : Except Exception Term → Option Term → Bool
+  | .ok (.tuple elems), some expected =>
+    match Erlang.erlang.«=:=/2» (.tuple elems) expected with
+    | .ok (.atom "true") => true
+    | _ => false
+  | .error (.error (.atom "badarg")), none => true
+  | _, _ => false
+
+private meta def listToTupleCases : List (Term × Option Term) := [
+  (.nil, some (.tuple #[])),
+  (Term.list [.integer 1], some (.tuple #[.integer 1])),
+  (Term.list [.atom "a", Term.list [.integer 1, .integer 2], .tuple #[.atom "b", .integer 3]],
+    some (.tuple #[.atom "a", Term.list [.integer 1, .integer 2], .tuple #[.atom "b", .integer 3]])),
+  (.cons (.atom "a") (.atom "b"), none),
+  (.cons (.atom "a") (.cons (.atom "b") (.atom "c")), none),
+  (.integer 1, none),
+  (.atom "foo", none),
+  (.tuple #[.integer 1, .integer 2], none),
+  (bitstringTerm [97, 98, 99] 0, none),
+  (.map [], none)
+]
+
+#guard listToTupleCases.all fun (input, expected) =>
+  tupleMatches (Erlang.erlang.«list_to_tuple/1» input) expected
+
+/-! ### `iolist_size/1` properties and OTP 29.1 differential checks -/
+
+theorem iolist_size_eq_byte_size_iolist_to_binary (value : Term) :
+    Erlang.erlang.«iolist_size/1» value =
+      (Erlang.erlang.«iolist_to_binary/1» value >>= Erlang.erlang.«byte_size/1») :=
+  Erlang.erlang.iolist_size_eq_byte_size_iolist_to_binary value
+
+theorem iolist_size_of_flattens (input : Term) (bytes : ByteArray) (valid : Flattens input bytes) :
+    Erlang.erlang.«iolist_size/1» input = .ok (.integer bytes.size) := by
+  rw [iolist_size_eq_byte_size_iolist_to_binary, iodata_total_and_exact input bytes valid]
+  rfl
+
+private meta def iolistSizeCases : List (Term × String) := [
+  (.nil, "0"),
+  (bitstringTerm [] 0, "0"),
+  (bitstringTerm [97, 98, 99] 0, "3"),
+  (Term.list [.integer 0, .integer 255, bitstringTerm [97, 98, 99] 0,
+    Term.list [bitstringTerm [] 0, Term.list [.integer 65, .integer 66]]], "7"),
+  (.cons (.integer 1) (.cons (.integer 2) (bitstringTerm [120, 121, 122] 0)), "5"),
+  (.cons (.integer 1) (bitstringTerm [] 0), "1"),
+  (bitstringTerm [32] 3, "badarg"),
+  (Term.list [bitstringTerm [32] 3], "badarg"),
+  (.cons (.integer 1) (bitstringTerm [32] 3), "badarg"),
+  (.cons (.integer 1) (.integer 2), "badarg"),
+  (.cons (.integer 1) (.integer 65), "badarg"),
+  (.cons (.integer 1) (.atom "foo"), "badarg"),
+  (Term.list [.integer (-1)], "badarg"),
+  (Term.list [.integer 256], "badarg"),
+  (Term.list [.float ⟨false, 0, 0⟩], "badarg"),
+  (Term.list [.atom "foo"], "badarg"),
+  (.integer 65, "badarg"),
+  (.atom "foo", "badarg"),
+  (.tuple #[bitstringTerm [97] 0], "badarg")
+]
+
+#guard iolistSizeCases.all fun (input, expected) =>
+  rendered (Erlang.erlang.«iolist_size/1» input) == expected &&
+    rendered (Erlang.erlang.«iolist_to_binary/1» input >>= Erlang.erlang.«byte_size/1») == expected
+
 end LynxTest.Modules.Conversions
 
 run_cmd do

@@ -2,6 +2,7 @@ module
 
 public import Lynx.Term
 public import Lynx.Term.Bitstring.Construction
+public import Lynx.Modules.Erlang.erlang.Guards
 
 namespace Erlang.erlang
 open Lynx
@@ -25,6 +26,26 @@ integer tails and unaligned bitstrings raise badarg. -/
 public def «iolist_to_binary/1» (value : Term) : Except Exception Term :=
   match iodataBytes value with
   | some bytes => .ok (.bitstring bytes 0 (Term.Bitstring.valid_aligned bytes))
+  | none => .error (.error (.atom "badarg"))
+
+private def iodataSize : Term → Option Nat
+  | .nil => some 0
+  | .bitstring bytes last _ => if last = 0 then some bytes.size else none
+  | .cons head tail => do
+    let first ← match head with
+      | .integer byte =>
+        if 0 ≤ byte ∧ byte ≤ 255 then some 1 else none
+      | _ => iodataSize head
+    let rest ← iodataSize tail
+    pure (first + rest)
+  | _ => none
+
+/-- The byte size of an iodata term (nested lists of bytes `0..255` and
+byte-aligned binaries, possibly with a binary tail). Unaligned bitstrings,
+integer tails, and out-of-range integers raise `badarg`. -/
+public def «iolist_size/1» (value : Term) : Except Exception Term :=
+  match iodataSize value with
+  | some size => .ok (.integer size)
   | none => .error (.error (.atom "badarg"))
 
 -- Elements of a `bitstring_list` may be bytes `0..255`, arbitrary bitstrings,
@@ -85,6 +106,13 @@ public def «list_to_bitstring/1» : Term → Except Exception Term
 @[expose] public def «tuple_to_list/1» : Term → Except Exception Term
   | .tuple elements => .ok (Term.list elements.toList)
   | _ => .error (.error (.atom "badarg"))
+
+/-- Convert a proper list to a tuple preserving element order. Improper lists
+and non-lists raise `badarg`. -/
+@[expose] public def «list_to_tuple/1» (value : Term) : Except Exception Term :=
+  match Term.properList? value with
+  | some elements => .ok (.tuple elements.toArray)
+  | none => .error (.error (.atom "badarg"))
 
 /-- One UTF-8 character at the head of the bytes, as OTP's `analyze_utf8` accepts it:
 continuation bytes in place, and no overlong forms, surrogates, or code points
@@ -1357,5 +1385,137 @@ public theorem list_to_bitstring_of_iolist_to_binary (input result : Term)
       subst bytes
       rfl
     · simp [«list_to_bitstring/1», hbits, Term.Bitstring.ofBits_toBits_aligned]
+
+/-! ### `list_to_tuple/1` properties -/
+
+private theorem list_of_properList? {t : Term} {xs : List Term}
+    (h : Term.properList? t = some xs) : t = Term.list xs := by
+  induction t generalizing xs with
+  | nil =>
+    simp [Term.properList?] at h
+    subst h
+    rfl
+  | cons head tail _ ihTail =>
+    simp only [Term.properList?, Option.map_eq_some_iff] at h
+    rcases h with ⟨ys, hys, rfl⟩
+    rw [ihTail hys]
+  | _ => simp [Term.properList?] at h
+
+public theorem list_to_tuple_tuple_to_list (elements : Array Term) :
+    («tuple_to_list/1» (.tuple elements) >>= «list_to_tuple/1») = .ok (.tuple elements) := by
+  simp [«tuple_to_list/1», «list_to_tuple/1»]
+
+public theorem tuple_to_list_list_to_tuple (elements : List Term) :
+    («list_to_tuple/1» (Term.list elements) >>= «tuple_to_list/1») = .ok (Term.list elements) := by
+  simp [«list_to_tuple/1», «tuple_to_list/1»]
+
+public theorem list_to_tuple_badarg {value : Term} (improper : Term.properList? value = none) :
+    «list_to_tuple/1» value = .error (.error (.atom "badarg")) := by
+  simp [«list_to_tuple/1», improper]
+
+public theorem list_to_tuple_ok_iff (value result : Term) :
+    «list_to_tuple/1» value = .ok result ↔
+      ∃ elements, value = Term.list elements ∧ result = .tuple elements.toArray := by
+  constructor
+  · intro h
+    cases hp : Term.properList? value with
+    | none => simp [«list_to_tuple/1», hp] at h
+    | some elems =>
+      simp [«list_to_tuple/1», hp] at h
+      exact ⟨elems, list_of_properList? hp, h.symm⟩
+  · rintro ⟨elems, rfl, rfl⟩
+    simp [«list_to_tuple/1»]
+
+public theorem list_to_tuple_error_iff (value : Term) (exception : Exception) :
+    «list_to_tuple/1» value = .error exception ↔
+      Term.properList? value = none ∧ exception = .error (.atom "badarg") := by
+  cases hp : Term.properList? value <;> simp [«list_to_tuple/1», hp, eq_comm]
+
+/-! ### `iolist_size/1` properties -/
+
+private theorem iodataSize_eq_iodataBytes_size (value : Term) :
+    iodataSize value = (iodataBytes value).map ByteArray.size := by
+  induction value with
+  | nil => rfl
+  | bitstring bs last valid =>
+    by_cases aligned : last = 0 <;> simp [iodataSize, iodataBytes, aligned]
+  | cons head tail ihHead ihTail =>
+    cases head with
+    | integer byte =>
+      by_cases range : 0 ≤ byte ∧ byte ≤ 255
+      · simp only [iodataSize, iodataBytes, range, and_self, ↓reduceIte,
+          Bind.bind, Option.bind, Pure.pure, ihTail]
+        cases iodataBytes tail with
+        | none => rfl
+        | some rest =>
+          have h1 : (⟨#[UInt8.ofNat byte.toNat]⟩ : ByteArray).size = 1 := rfl
+          simp [ByteArray.size_append, h1]
+      · simp [iodataSize, iodataBytes, range]
+    | nil =>
+      simp only [iodataSize, iodataBytes, Bind.bind, Option.bind, Pure.pure, ihTail]
+      cases iodataBytes tail with
+      | none => rfl
+      | some rest =>
+        have h0 : (⟨#[]⟩ : ByteArray).size = 0 := rfl
+        simp [ByteArray.size_append, h0]
+    | bitstring bs last valid =>
+      simp only [iodataSize, iodataBytes, Bind.bind, Option.bind, Pure.pure, ihTail]
+      by_cases aligned : last = 0 <;> cases iodataBytes tail <;> simp [aligned, ByteArray.size_append]
+    | cons h t =>
+      change (do let first ← iodataSize (.cons h t); let rest ← iodataSize tail; pure (first + rest)) =
+        Option.map ByteArray.size
+          (do let first ← iodataBytes (.cons h t); let rest ← iodataBytes tail; pure (first ++ rest))
+      simp only [Bind.bind, Option.bind, Pure.pure]
+      rw [ihHead, ihTail]
+      cases iodataBytes (.cons h t) <;> cases iodataBytes tail <;> simp [ByteArray.size_append]
+    | _ => simp [iodataSize, iodataBytes]
+  | _ => simp [iodataSize, iodataBytes]
+
+/-- `iolist_size/1` agrees with `iolist_to_binary/1` followed by `byte_size/1` on every
+term, both returning the same byte count on valid iodata and raising `badarg` otherwise. -/
+public theorem iolist_size_eq_byte_size_iolist_to_binary (value : Term) :
+    «iolist_size/1» value = («iolist_to_binary/1» value >>= «byte_size/1») := by
+  simp only [«iolist_size/1», «iolist_to_binary/1», iodataSize_eq_iodataBytes_size]
+  cases iodataBytes value with
+  | none => rfl
+  | some bytes => simp [«byte_size/1»]
+
+public theorem iolist_size_nil :
+    «iolist_size/1» .nil = .ok (.integer 0) := by
+  simp [«iolist_size/1», iodataSize]
+
+public theorem iolist_size_binary (bytes : ByteArray) :
+    «iolist_size/1» (.bitstring bytes 0 (Term.Bitstring.valid_aligned bytes)) =
+      .ok (.integer bytes.size) := by
+  simp [«iolist_size/1», iodataSize]
+
+public theorem iolist_size_unaligned (bytes : ByteArray) (last : Fin 8)
+    (valid : Term.Bitstring.Valid bytes last) (unaligned : last ≠ 0) :
+    «iolist_size/1» (.bitstring bytes last valid) = .error (.error (.atom "badarg")) := by
+  simp [«iolist_size/1», iodataSize, unaligned]
+
+public theorem iolist_size_invalid_byte (byte : Int) (tail : Term)
+    (outOfRange : byte < 0 ∨ 255 < byte) :
+    «iolist_size/1» (.cons (.integer byte) tail) = .error (.error (.atom "badarg")) := by
+  have h : ¬(0 ≤ byte ∧ byte ≤ 255) := by omega
+  simp [«iolist_size/1», iodataSize, h]
+
+public theorem iolist_size_join (left right : Term) (a b : Nat)
+    (leftReturned : «iolist_size/1» left = .ok (.integer a))
+    (rightReturned : «iolist_size/1» right = .ok (.integer b)) :
+    «iolist_size/1» (.cons left right) = .ok (.integer (a + b)) := by
+  cases hl : iodataSize left <;> simp [«iolist_size/1», hl] at leftReturned
+  cases hr : iodataSize right <;> simp [«iolist_size/1», hr] at rightReturned
+  obtain ⟨rfl⟩ := by simpa using leftReturned
+  obtain ⟨rfl⟩ := by simpa using rightReturned
+  cases left <;> simp [iodataSize] at hl <;> simp [«iolist_size/1», iodataSize, hl, hr]
+
+public theorem iolist_size_byte_cons (byte : Int) (tail : Term) (rest : Nat)
+    (lower : 0 ≤ byte) (upper : byte ≤ 255)
+    (returned : «iolist_size/1» tail = .ok (.integer rest)) :
+    «iolist_size/1» (.cons (.integer byte) tail) = .ok (.integer (1 + rest)) := by
+  cases ht : iodataSize tail <;> simp [«iolist_size/1», ht] at returned
+  obtain ⟨rfl⟩ := by simpa using returned
+  simp [«iolist_size/1», iodataSize, lower, upper, ht]
 
 end Erlang.erlang

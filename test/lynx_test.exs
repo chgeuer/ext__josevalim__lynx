@@ -230,6 +230,54 @@ defmodule LynxTest do
                %{module: "Elixir.LynxTest.BinaryCopyBifs._laws", status: :ok, diagnostics: []}
              ] = Lynx.verify(binary, laws, cache: false)
     end
+
+    test "verifies laws calling :erlang.list_to_tuple/1 and :erlang.iolist_size/1" do
+      {:module, _module, binary, _} =
+        defmodule MoreConversionBifs do
+          @compile :debug_info
+
+          def list_to_tuple_roundtrip(t) when is_tuple(t),
+            do: :erlang.list_to_tuple(:erlang.tuple_to_list(t)) === t
+
+          def list_to_tuple_roundtrip(_), do: true
+
+          def iolist_size_matches_binary(x) when is_binary(x),
+            do: :erlang.iolist_size(x) == byte_size(:erlang.iolist_to_binary(x))
+
+          def iolist_size_matches_binary(_), do: true
+        end
+
+      laws = [
+        %{
+          name: {:list_to_tuple_roundtrip_law, [Lynx.var(:t)]},
+          ensures: :list_to_tuple_roundtrip,
+          proof: ~LEAN"""
+          cases t with
+          | tuple elems =>
+            simp [«list_to_tuple_roundtrip/1», Erlang.erlang.«tuple_to_list/1»,
+              Erlang.erlang.«list_to_tuple/1»]
+          | _ => simp [«list_to_tuple_roundtrip/1»]
+          """
+        },
+        %{
+          name: {:iolist_size_matches_binary_law, [Lynx.var(:x)]},
+          ensures: :iolist_size_matches_binary,
+          proof: ~LEAN"""
+          cases x with
+          | bitstring bs last valid =>
+            rcases last with ⟨_ | k, hk⟩
+            · simp [«iolist_size_matches_binary/1»,
+                Erlang.erlang.iolist_size_eq_byte_size_iolist_to_binary,
+                Erlang.erlang.iolist_to_binary_binary, Erlang.erlang.«byte_size/1»]
+            · simp [«iolist_size_matches_binary/1»]
+          | _ => simp [«iolist_size_matches_binary/1»]
+          """
+        }
+      ]
+
+      assert [%{status: :ok, diagnostics: []}, %{status: :ok, diagnostics: []}] =
+               Lynx.verify(binary, laws, cache: false)
+    end
   end
 
   describe "~LEAN" do
