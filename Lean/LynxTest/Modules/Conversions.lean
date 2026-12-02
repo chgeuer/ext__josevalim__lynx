@@ -263,6 +263,176 @@ private meta def atomToListCases : List (Term × String) := [
     (Erlang.erlang.«binary_to_atom/2» (bytes [233]) (.atom "latin1") >>=
       Erlang.erlang.«atom_to_list/1») == "[233]"
 
+/-! ### `list_to_bitstring/1` properties and OTP 29.1 differential checks -/
+
+-- The `bitstring_list` grammar permits nested lists of bytes `0..255` and
+-- arbitrary bitstrings, as well as improper bitstring tails, but requires a
+-- list (`[]` or `[_ | _]`) at the top level.
+inductive FlattensBits : Term → List Bool → Prop
+  | nil : FlattensBits .nil []
+  | byte_cons (value : Int) (tail : Term) (restBits : List Bool)
+      (lower : 0 ≤ value) (upper : value ≤ 255)
+      (rest : FlattensBits tail restBits) :
+      FlattensBits (.cons (.integer value) tail)
+        (Term.Bitstring.toBits ⟨#[UInt8.ofNat value.toNat]⟩ 0 ++ restBits)
+  | byte_bitstring (value : Int) (bytes : ByteArray) (last : Fin 8)
+      (valid : Term.Bitstring.Valid bytes last)
+      (lower : 0 ≤ value) (upper : value ≤ 255) :
+      FlattensBits (.cons (.integer value) (.bitstring bytes last valid))
+        (Term.Bitstring.toBits ⟨#[UInt8.ofNat value.toNat]⟩ 0 ++ Term.Bitstring.toBits bytes last)
+  | bitstring_cons (bytes : ByteArray) (last : Fin 8) (valid : Term.Bitstring.Valid bytes last)
+      (tail : Term) (restBits : List Bool) (rest : FlattensBits tail restBits) :
+      FlattensBits (.cons (.bitstring bytes last valid) tail)
+        (Term.Bitstring.toBits bytes last ++ restBits)
+  | bitstring_pair (a b : ByteArray) (ab bb : Fin 8)
+      (va : Term.Bitstring.Valid a ab) (vb : Term.Bitstring.Valid b bb) :
+      FlattensBits (.cons (.bitstring a ab va) (.bitstring b bb vb))
+        (Term.Bitstring.toBits a ab ++ Term.Bitstring.toBits b bb)
+  | nested_list (head tail : Term) (a b : List Bool)
+      (first : FlattensBits head a) (rest : FlattensBits tail b) :
+      FlattensBits (.cons head tail) (a ++ b)
+  | nested_bitstring_tail (head : Term) (a : List Bool) (b : ByteArray) (bb : Fin 8)
+      (vb : Term.Bitstring.Valid b bb) (first : FlattensBits head a) :
+      FlattensBits (.cons head (.bitstring b bb vb)) (a ++ Term.Bitstring.toBits b bb)
+
+theorem bitstring_list_total_and_exact (input : Term) (bits : List Bool)
+    (valid : FlattensBits input bits) :
+    Erlang.erlang.«list_to_bitstring/1» input = .ok (Term.Bitstring.ofBits bits) := by
+  induction valid with
+  | nil =>
+    have hpack : Term.Bitstring.pack ([] : List Bool) = ⟨#[]⟩ := by decide
+    have hzero : (⟨([] : List Bool).length % 8, Nat.mod_lt _ (by decide)⟩ : Fin 8) = 0 := rfl
+    change Erlang.erlang.«list_to_bitstring/1» .nil =
+      .ok (.bitstring (Term.Bitstring.pack [])
+        ⟨([] : List Bool).length % 8, _⟩ (Term.Bitstring.pack_valid []))
+    rw [Erlang.erlang.list_to_bitstring_nil]
+    simp only [hpack, hzero]
+  | byte_cons value tail restBits lower upper _ ih =>
+    have hb := Erlang.erlang.list_to_bitstring_byte_cons value tail
+      (Term.Bitstring.pack restBits) ⟨restBits.length % 8, Nat.mod_lt _ (by decide)⟩
+      (Term.Bitstring.pack_valid restBits) lower upper ih
+    simpa [Term.Bitstring.pack_toBits] using hb
+  | byte_bitstring value bytes last valid lower upper =>
+    exact Erlang.erlang.list_to_bitstring_byte_bitstring value bytes last valid lower upper
+  | bitstring_cons bytes last valid tail restBits _ ih =>
+    have hb := Erlang.erlang.list_to_bitstring_bitstring_cons bytes last valid tail
+      (Term.Bitstring.pack restBits) ⟨restBits.length % 8, Nat.mod_lt _ (by decide)⟩
+      (Term.Bitstring.pack_valid restBits) ih
+    simpa [Term.Bitstring.pack_toBits] using hb
+  | bitstring_pair a b ab bb va vb =>
+    exact Erlang.erlang.list_to_bitstring_bitstring_pair a b ab bb va vb
+  | nested_list head tail a b _ _ ihHead ihTail =>
+    have hb := Erlang.erlang.list_to_bitstring_join head tail
+      (Term.Bitstring.pack a) (Term.Bitstring.pack b)
+      ⟨a.length % 8, Nat.mod_lt _ (by decide)⟩ ⟨b.length % 8, Nat.mod_lt _ (by decide)⟩
+      (Term.Bitstring.pack_valid a) (Term.Bitstring.pack_valid b) ihHead ihTail
+    simpa [Term.Bitstring.pack_toBits] using hb
+  | nested_bitstring_tail head a b bb vb _ ihHead =>
+    have hb := Erlang.erlang.list_to_bitstring_cons_bitstring_tail head
+      (Term.Bitstring.pack a) b ⟨a.length % 8, Nat.mod_lt _ (by decide)⟩ bb
+      (Term.Bitstring.pack_valid a) vb ihHead
+    simpa [Term.Bitstring.pack_toBits] using hb
+
+theorem iodata_list_agrees_with_bitstring_list (input : Term) (bytes : ByteArray)
+    (isList : input = .nil ∨ ∃ head tail, input = .cons head tail)
+    (valid : Flattens input bytes) :
+    Erlang.erlang.«list_to_bitstring/1» input =
+      .ok (.bitstring bytes 0 (Term.Bitstring.valid_aligned bytes)) :=
+  Erlang.erlang.list_to_bitstring_of_iolist_to_binary input
+    (.bitstring bytes 0 (Term.Bitstring.valid_aligned bytes)) isList
+    (iodata_total_and_exact input bytes valid)
+
+theorem list_to_bitstring_rejects_top_level_bitstring (bytes : ByteArray) (last : Fin 8)
+    (valid : Term.Bitstring.Valid bytes last) :
+    Erlang.erlang.«list_to_bitstring/1» (.bitstring bytes last valid) =
+      .error (.error (.atom "badarg")) :=
+  Erlang.erlang.list_to_bitstring_not_list (.bitstring bytes last valid)
+    (by simp) (fun _ _ => by simp)
+
+theorem list_to_bitstring_rejects_improper_int_tail (head : Term) (n : Int) :
+    Erlang.erlang.«list_to_bitstring/1» (.cons head (.integer n)) =
+      .error (.error (.atom "badarg")) :=
+  Erlang.erlang.list_to_bitstring_invalid_tail head (.integer n)
+    (by simp) (fun _ _ => by simp) (fun _ _ _ => by simp)
+
+theorem list_to_bitstring_rejects_out_of_range_byte (byte : Int) (tail : Term)
+    (outOfRange : byte < 0 ∨ 255 < byte) :
+    Erlang.erlang.«list_to_bitstring/1» (.cons (.integer byte) tail) =
+      .error (.error (.atom "badarg")) :=
+  Erlang.erlang.list_to_bitstring_invalid_byte byte tail outOfRange
+
+private meta def bitstringTerm (values : List Nat) (lastBits : Fin 8)
+    (valid : Term.Bitstring.Valid ⟨(values.map UInt8.ofNat).toArray⟩ lastBits := by decide) : Term :=
+  .bitstring ⟨(values.map UInt8.ofNat).toArray⟩ lastBits valid
+
+private meta def renderBitstringResult : Except Exception Term → String
+  | .ok (.bitstring bs lastBits _) =>
+    s!"ok:{bs.toList.map UInt8.toNat}:{lastBits.val}:{Term.Bitstring.bitSize bs lastBits}"
+  | .error (.error (.atom error)) => error
+  | _ => "invalid"
+
+private meta def listToBitstringCases : List (Term × String) := [
+  (.nil, "ok:[]:0:0"),
+  (Term.list [.integer 1, .integer 2, .integer 255], "ok:[1, 2, 255]:0:24"),
+  (Term.list [.integer 0], "ok:[0]:0:8"),
+  (Term.list [Term.list [.integer 1], Term.list [.integer 2, Term.list [.integer 3]]], "ok:[1, 2, 3]:0:24"),
+  (Term.list [.nil, Term.list [.nil]], "ok:[]:0:0"),
+  (Term.list [bitstringTerm [1, 2] 0, .integer 3], "ok:[1, 2, 3]:0:24"),
+  -- <<1:3>> = 1 <<< 5 = 32, <<2:5>> = 2 <<< 3 = 16; concatenated = 001_00010 = 34
+  (Term.list [bitstringTerm [32] 3, bitstringTerm [16] 5], "ok:[34]:0:8"),
+  -- [1, <<3:2>>] => <<1, 3:2>> (10 bits)
+  (Term.list [.integer 1, bitstringTerm [192] 2], "ok:[1, 192]:2:10"),
+  -- [<<5:3>>, <<3:2>>] => <<23:5>> (5 bits)
+  (Term.list [bitstringTerm [160] 3, bitstringTerm [192] 2], "ok:[184]:5:5"),
+  -- Improper bitstring tails
+  (.cons (.integer 1) (bitstringTerm [2, 3] 0), "ok:[1, 2, 3]:0:24"),
+  (.cons (.integer 1) (bitstringTerm [192] 2), "ok:[1, 192]:2:10"),
+  (.cons (bitstringTerm [160] 3) (bitstringTerm [192] 2), "ok:[184]:5:5"),
+  (Term.list [.cons (.integer 1) (bitstringTerm [192] 2), bitstringTerm [128] 1], "ok:[1, 224]:3:11"),
+  (Term.list [bitstringTerm [] 0, bitstringTerm [128] 1, bitstringTerm [] 0], "ok:[128]:1:1"),
+  (Term.list [bitstringTerm [32] 3, .integer 255], "ok:[63, 224]:3:11"),
+  (Term.list [bitstringTerm [32] 3, bitstringTerm [255] 0], "ok:[63, 224]:3:11"),
+  (Term.list [Term.list [bitstringTerm [32] 3], Term.list [.integer 255]], "ok:[63, 224]:3:11"),
+  (.cons (.integer 1) (bitstringTerm [] 0), "ok:[1]:0:8"),
+  (.cons (Term.list [.integer 1]) (bitstringTerm [192] 2), "ok:[1, 192]:2:10"),
+  (.cons .nil (bitstringTerm [] 0), "ok:[]:0:0"),
+  -- [[[<<1:1>>] | <<2:2>>] | <<3:3>>] => <<51:6>> ([204], lastBits=6)
+  (.cons (.cons (Term.list [bitstringTerm [128] 1]) (bitstringTerm [128] 2)) (bitstringTerm [96] 3),
+    "ok:[204]:6:6"),
+  (Term.list [bitstringTerm [128] 1], "ok:[128]:1:1"),
+  (.cons (.integer 1) (.cons (.integer 2) (bitstringTerm [192] 2)), "ok:[1, 2, 192]:2:18"),
+  (.cons (bitstringTerm [128] 1) (bitstringTerm [] 0), "ok:[128]:1:1"),
+  (Term.list [.nil, Term.list [.cons (.cons .nil (bitstringTerm [] 0)) (bitstringTerm [] 0)]], "ok:[]:0:0"),
+  (Term.list [.integer 97, .integer 98, .integer 99], "ok:[97, 98, 99]:0:24"),
+  -- Errors (badarg)
+  (bitstringTerm [] 0, "badarg"),
+  (bitstringTerm [1, 2] 0, "badarg"),
+  (bitstringTerm [192] 2, "badarg"),
+  (.integer 42, "badarg"),
+  (.atom "foo", "badarg"),
+  (.tuple #[.integer 1], "badarg"),
+  (.float ⟨false, 0, 0⟩, "badarg"),
+  (.map [], "badarg"),
+  (.cons (.integer 1) (.integer 2), "badarg"),
+  (.cons (.integer 1) (.atom "foo"), "badarg"),
+  (.cons (.integer 1) (.integer 255), "badarg"),
+  (.cons (Term.list [.integer 1]) (.integer 255), "badarg"),
+  (.cons (.integer 1) (.cons (.integer 2) (.integer 3)), "badarg"),
+  (.cons (bitstringTerm [128] 1) (.integer 0), "badarg"),
+  (Term.list [.cons (.integer 1) (.integer 2), .integer 3], "badarg"),
+  (Term.list [.cons (.integer 1) (.integer 2)], "badarg"),
+  (Term.list [.integer (-1)], "badarg"),
+  (Term.list [.integer 256], "badarg"),
+  (Term.list [.integer 1, .integer 256], "badarg"),
+  (.cons (.integer (-1)) (bitstringTerm [] 0), "badarg"),
+  (.cons (.integer 256) (bitstringTerm [] 0), "badarg"),
+  (Term.list [.float ⟨false, 0, 0⟩], "badarg"),
+  (Term.list [.atom "a"], "badarg")
+]
+
+#guard listToBitstringCases.all fun (input, expected) =>
+  renderBitstringResult (Erlang.erlang.«list_to_bitstring/1» input) == expected
+
 end LynxTest.Modules.Conversions
 
 run_cmd do

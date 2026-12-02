@@ -1,6 +1,7 @@
 module
 
 public import Lynx.Term
+public import Lynx.Term.Bitstring.Construction
 
 namespace Erlang.erlang
 open Lynx
@@ -25,6 +26,36 @@ public def «iolist_to_binary/1» (value : Term) : Except Exception Term :=
   match iodataBytes value with
   | some bytes => .ok (.bitstring bytes 0 (Term.Bitstring.valid_aligned bytes))
   | none => .error (.error (.atom "badarg"))
+
+-- Elements of a `bitstring_list` may be bytes `0..255`, arbitrary bitstrings,
+-- or nested `bitstring_list`s. Tails may be `[]`, arbitrary bitstrings, or
+-- further cons cells; integer or other improper tails are rejected.
+private def bitstringListBits : Term → Option (List Bool)
+  | .nil => some []
+  | .bitstring bytes lastBits _ => some (Term.Bitstring.toBits bytes lastBits)
+  | .cons head tail =>
+    let first := match head with
+      | .integer byte =>
+        if 0 ≤ byte ∧ byte ≤ 255 then
+          some (Term.Bitstring.toBits ⟨#[UInt8.ofNat byte.toNat]⟩ 0)
+        else none
+      | .nil => some []
+      | .bitstring bytes lastBits _ => some (Term.Bitstring.toBits bytes lastBits)
+      | .cons h t => bitstringListBits (.cons h t)
+      | _ => none
+    first.bind fun f => (bitstringListBits tail).map (f ++ ·)
+  | _ => none
+
+/-- Flatten a `bitstring_list` (nested lists of bytes `0..255` and bitstrings,
+possibly with a bitstring improper tail) into a single bitstring. Unlike
+`iolist_to_binary/1`, top-level inputs must be lists (`[]` or `[_ | _]`). -/
+public def «list_to_bitstring/1» : Term → Except Exception Term
+  | .nil => .ok (Term.Bitstring.ofBits [])
+  | .cons head tail =>
+    match bitstringListBits (.cons head tail) with
+    | some bits => .ok (Term.Bitstring.ofBits bits)
+    | none => .error (.error (.atom "badarg"))
+  | _ => .error (.error (.atom "badarg"))
 
 /-- The list of Unicode scalar code points of an atom's name. -/
 @[expose] public def «atom_to_list/1» : Term → Except Exception Term
@@ -1060,5 +1091,271 @@ public theorem atom_to_list_ascii_roundtrip (name : String)
   intro c mc
   have hc : c.toNat < 256 := by have := ascii c mc; omega
   simp [Nat.mod_eq_of_lt hc]
+
+/-! ### `list_to_bitstring/1` properties -/
+
+public theorem list_to_bitstring_nil :
+    «list_to_bitstring/1» .nil = .ok (.bitstring ⟨#[]⟩ 0 (Term.Bitstring.valid_aligned _)) := by
+  rfl
+
+public theorem list_to_bitstring_not_list (term : Term)
+    (notNil : term ≠ .nil) (notCons : ∀ head tail, term ≠ .cons head tail) :
+    «list_to_bitstring/1» term = .error (.error (.atom "badarg")) := by
+  cases term <;> simp_all [«list_to_bitstring/1»]
+
+private theorem toBits_empty : Term.Bitstring.toBits ⟨#[]⟩ 0 = [] := by
+  have hbs : Term.Bitstring.bitSize (⟨#[]⟩ : ByteArray) 0 = 0 := rfl
+  simp only [Term.Bitstring.toBits, hbs, List.range_zero, List.map_nil]
+
+private theorem bitstringListBits_of_ok (term : Term) (bytes : ByteArray) (last : Fin 8)
+    (valid : Term.Bitstring.Valid bytes last)
+    (ok : «list_to_bitstring/1» term = .ok (.bitstring bytes last valid)) :
+    bitstringListBits term = some (Term.Bitstring.toBits bytes last) := by
+  cases term with
+  | nil =>
+    have hpack : Term.Bitstring.pack [] = ⟨#[]⟩ := by decide
+    simp only [«list_to_bitstring/1», Term.Bitstring.ofBits, hpack,
+      Except.ok.injEq, Term.bitstring.injEq] at ok
+    rcases ok with ⟨rfl, hlast⟩
+    have hlast0 : last = 0 := by simpa using hlast.symm
+    subst hlast0
+    rw [toBits_empty]
+    rfl
+  | cons head tail =>
+    simp only [«list_to_bitstring/1»] at ok
+    cases h : bitstringListBits (.cons head tail) with
+    | none => simp [h] at ok
+    | some bits =>
+      simp only [h, Term.Bitstring.ofBits, Except.ok.injEq, Term.bitstring.injEq] at ok
+      obtain ⟨rfl, hlast⟩ := ok
+      have hlast' : ⟨bits.length % 8, Nat.mod_lt _ (by decide)⟩ = last := by
+        simpa using hlast
+      subst hlast'
+      rw [Term.Bitstring.pack_toBits]
+  | _ => simp [«list_to_bitstring/1»] at ok
+
+public theorem list_to_bitstring_join (left right : Term) (a b : ByteArray) (ab bb : Fin 8)
+    (va : Term.Bitstring.Valid a ab) (vb : Term.Bitstring.Valid b bb)
+    (leftReturned : «list_to_bitstring/1» left = .ok (.bitstring a ab va))
+    (rightReturned : «list_to_bitstring/1» right = .ok (.bitstring b bb vb)) :
+    «list_to_bitstring/1» (.cons left right) =
+      .ok (Term.Bitstring.ofBits (Term.Bitstring.toBits a ab ++ Term.Bitstring.toBits b bb)) := by
+  have hl := bitstringListBits_of_ok left a ab va leftReturned
+  have hr := bitstringListBits_of_ok right b bb vb rightReturned
+  cases left with
+  | nil =>
+    have ha : Term.Bitstring.toBits a ab = [] := by
+      simpa [bitstringListBits] using hl.symm
+    rw [ha, List.nil_append, «list_to_bitstring/1», bitstringListBits]
+    simp only [hr, Option.bind_some, Option.map_some, List.nil_append]
+  | cons lh lt =>
+    rw [«list_to_bitstring/1», bitstringListBits]
+    simp only [hl, hr, Option.bind_some, Option.map_some]
+  | _ => simp [«list_to_bitstring/1»] at leftReturned
+
+public theorem list_to_bitstring_bitstring_pair (a b : ByteArray) (ab bb : Fin 8)
+    (va : Term.Bitstring.Valid a ab) (vb : Term.Bitstring.Valid b bb) :
+    «list_to_bitstring/1» (.cons (.bitstring a ab va) (.bitstring b bb vb)) =
+      .ok (Term.Bitstring.ofBits (Term.Bitstring.toBits a ab ++ Term.Bitstring.toBits b bb)) := by
+  rfl
+
+public theorem list_to_bitstring_bitstring_cons (a : ByteArray) (ab : Fin 8)
+    (va : Term.Bitstring.Valid a ab) (tail : Term) (b : ByteArray) (bb : Fin 8)
+    (vb : Term.Bitstring.Valid b bb)
+    (returned : «list_to_bitstring/1» tail = .ok (.bitstring b bb vb)) :
+    «list_to_bitstring/1» (.cons (.bitstring a ab va) tail) =
+      .ok (Term.Bitstring.ofBits (Term.Bitstring.toBits a ab ++ Term.Bitstring.toBits b bb)) := by
+  have ht := bitstringListBits_of_ok tail b bb vb returned
+  rw [«list_to_bitstring/1», bitstringListBits]
+  simp only [ht, Option.bind_some, Option.map_some]
+
+public theorem list_to_bitstring_cons_bitstring_tail (head : Term) (a b : ByteArray) (ab bb : Fin 8)
+    (va : Term.Bitstring.Valid a ab) (vb : Term.Bitstring.Valid b bb)
+    (headReturned : «list_to_bitstring/1» head = .ok (.bitstring a ab va)) :
+    «list_to_bitstring/1» (.cons head (.bitstring b bb vb)) =
+      .ok (Term.Bitstring.ofBits (Term.Bitstring.toBits a ab ++ Term.Bitstring.toBits b bb)) := by
+  have hl := bitstringListBits_of_ok head a ab va headReturned
+  cases head with
+  | nil =>
+    have ha : Term.Bitstring.toBits a ab = [] := by
+      simpa [bitstringListBits] using hl.symm
+    rw [ha, List.nil_append, «list_to_bitstring/1», bitstringListBits]
+    simp only [bitstringListBits, Option.bind_some, Option.map_some, List.nil_append]
+  | cons hh ht =>
+    rw [«list_to_bitstring/1», bitstringListBits]
+    simp only [hl, bitstringListBits, Option.bind_some, Option.map_some]
+  | _ => simp [«list_to_bitstring/1»] at headReturned
+
+public theorem list_to_bitstring_byte_cons (byte : Int) (tail : Term) (bytes : ByteArray)
+    (last : Fin 8) (valid : Term.Bitstring.Valid bytes last)
+    (lower : 0 ≤ byte) (upper : byte ≤ 255)
+    (returned : «list_to_bitstring/1» tail = .ok (.bitstring bytes last valid)) :
+    «list_to_bitstring/1» (.cons (.integer byte) tail) =
+      .ok (Term.Bitstring.ofBits
+        (Term.Bitstring.toBits ⟨#[UInt8.ofNat byte.toNat]⟩ 0 ++ Term.Bitstring.toBits bytes last)) := by
+  have ht := bitstringListBits_of_ok tail bytes last valid returned
+  rw [«list_to_bitstring/1», bitstringListBits]
+  simp only [lower, upper, and_self, ↓reduceIte, ht, Option.bind_some, Option.map_some]
+
+public theorem list_to_bitstring_byte_bitstring (byte : Int) (bytes : ByteArray) (last : Fin 8)
+    (valid : Term.Bitstring.Valid bytes last) (lower : 0 ≤ byte) (upper : byte ≤ 255) :
+    «list_to_bitstring/1» (.cons (.integer byte) (.bitstring bytes last valid)) =
+      .ok (Term.Bitstring.ofBits
+        (Term.Bitstring.toBits ⟨#[UInt8.ofNat byte.toNat]⟩ 0 ++ Term.Bitstring.toBits bytes last)) := by
+  rw [«list_to_bitstring/1», bitstringListBits]
+  simp only [lower, upper, and_self, ↓reduceIte, bitstringListBits, Option.bind_some, Option.map_some]
+
+public theorem list_to_bitstring_invalid_byte (byte : Int) (tail : Term)
+    (outOfRange : byte < 0 ∨ 255 < byte) :
+    «list_to_bitstring/1» (.cons (.integer byte) tail) = .error (.error (.atom "badarg")) := by
+  have h : ¬(0 ≤ byte ∧ byte ≤ 255) := by omega
+  simp [«list_to_bitstring/1», bitstringListBits, h]
+
+public theorem list_to_bitstring_invalid_tail (head tail : Term)
+    (notNil : tail ≠ .nil)
+    (notCons : ∀ h t, tail ≠ .cons h t)
+    (notBitstring : ∀ bs last v, tail ≠ .bitstring bs last v) :
+    «list_to_bitstring/1» (.cons head tail) = .error (.error (.atom "badarg")) := by
+  have ht : bitstringListBits tail = none := by
+    cases tail with
+    | nil => exact absurd rfl notNil
+    | cons h t => exact absurd rfl (notCons h t)
+    | bitstring bs last v => exact absurd rfl (notBitstring bs last v)
+    | _ => rfl
+  cases head <;> simp [«list_to_bitstring/1», bitstringListBits, ht]
+
+public theorem list_to_bitstring_invalid_head (head tail : Term)
+    (notInt : ∀ n, head ≠ .integer n)
+    (notNil : head ≠ .nil)
+    (notCons : ∀ h t, head ≠ .cons h t)
+    (notBitstring : ∀ bs last v, head ≠ .bitstring bs last v) :
+    «list_to_bitstring/1» (.cons head tail) = .error (.error (.atom "badarg")) := by
+  cases head with
+  | integer n => exact absurd rfl (notInt n)
+  | nil => exact absurd rfl notNil
+  | cons h t => exact absurd rfl (notCons h t)
+  | bitstring bs last v => exact absurd rfl (notBitstring bs last v)
+  | _ => simp [«list_to_bitstring/1», bitstringListBits]
+
+private theorem bitSize_aligned (bs : ByteArray) : Term.Bitstring.bitSize bs 0 = bs.size * 8 := by
+  simp only [Term.Bitstring.bitSize]
+  split
+  · rename_i h; simp [h]
+  · simp
+
+private theorem toBits_append_aligned (a b : ByteArray) :
+    Term.Bitstring.toBits (a ++ b) 0 = Term.Bitstring.toBits a 0 ++ Term.Bitstring.toBits b 0 := by
+  apply List.ext_getElem
+  · rw [List.length_append, Term.Bitstring.toBits_length_aligned,
+      Term.Bitstring.toBits_length_aligned, Term.Bitstring.toBits_length_aligned,
+      ByteArray.size_append, Nat.add_mul]
+  · intro i hi₁ hi₂
+    have hi : i < (a ++ b).size * 8 := by
+      simpa only [Term.Bitstring.toBits_length_aligned] using hi₁
+    simp only [Term.Bitstring.toBits, bitSize_aligned] at hi₁ hi₂ ⊢
+    by_cases hlt : i < a.size * 8
+    · rw [List.getElem_append_left (by simp only [List.length_map, List.length_range]; exact hlt)]
+      simp only [List.getElem_map, List.getElem_range]
+      have hidx : i / 8 < a.size := by omega
+      have hidxAB : i / 8 < (a ++ b).size := by rw [ByteArray.size_append]; omega
+      rw [getElem!_pos (a ++ b) _ hidxAB, getElem!_pos a _ hidx]
+      simp only [ByteArray.getElem_eq_getElem_data, ByteArray.data_append,
+        Array.getElem_append_left (show i / 8 < a.data.size from hidx)]
+    · have hge : a.size * 8 ≤ i := by omega
+      rw [List.getElem_append_right (by simp only [List.length_map, List.length_range]; exact hge)]
+      simp only [List.getElem_map, List.getElem_range, List.length_map, List.length_range]
+      have hidxB : (i - a.size * 8) / 8 < b.size := by rw [ByteArray.size_append] at hi; omega
+      have hidxAB : i / 8 < (a ++ b).size := by rw [ByteArray.size_append] at hi ⊢; omega
+      have hdiv : i / 8 = a.size + (i - a.size * 8) / 8 := by omega
+      have hmod : i % 8 = (i - a.size * 8) % 8 := by omega
+      rw [getElem!_pos (a ++ b) _ hidxAB, getElem!_pos b _ hidxB]
+      simp only [ByteArray.getElem_eq_getElem_data, hdiv, hmod, ByteArray.data_append,
+        Array.getElem_append_right (show a.data.size ≤ a.size + (i - a.size * 8) / 8 from
+          Nat.le_add_right _ _)]
+      simp only [show a.size + (i - a.size * 8) / 8 - a.data.size = (i - a.size * 8) / 8 from
+        Nat.add_sub_cancel_left _ _]
+
+private theorem bitstringListBits_of_iodataBytes (input : Term) (bytes : ByteArray)
+    (ok : iodataBytes input = some bytes) :
+    bitstringListBits input = some (Term.Bitstring.toBits bytes 0) := by
+  induction input generalizing bytes with
+  | nil =>
+    simp only [iodataBytes, Option.some.injEq] at ok
+    subst bytes
+    rw [bitstringListBits, toBits_empty]
+  | bitstring bs last valid =>
+    simp only [iodataBytes] at ok
+    by_cases aligned : last = 0
+    · subst aligned
+      simp only [↓reduceIte, Option.some.injEq] at ok
+      subst ok
+      rfl
+    · simp [aligned] at ok
+  | cons head tail ihHead ihTail =>
+    simp only [iodataBytes] at ok
+    cases htail : iodataBytes tail with
+    | none =>
+      cases head <;> simp [htail] at ok
+      try (split at ok <;> simp at ok)
+    | some rest =>
+      have ihT := ihTail rest htail
+      cases head with
+      | integer byte =>
+        simp only [htail] at ok
+        split at ok
+        · rename_i range
+          simp only [Bind.bind, Option.bind, Pure.pure, Option.some.injEq] at ok
+          subst ok
+          rw [bitstringListBits]
+          simp only [range, and_self, ↓reduceIte, ihT, Option.bind_some, Option.map_some,
+            toBits_append_aligned]
+        · simp at ok
+      | nil =>
+        simp only [htail, iodataBytes, Bind.bind, Option.bind, Pure.pure, Option.some.injEq] at ok
+        subst ok
+        have hemp : (⟨#[]⟩ : ByteArray) ++ rest = rest := by
+          apply ByteArray.ext
+          simp [ByteArray.data_append]
+        rw [bitstringListBits]
+        simp only [ihT, Option.bind_some, Option.map_some, List.nil_append, hemp]
+      | bitstring bs last v =>
+        simp only [htail, iodataBytes] at ok
+        by_cases aligned : last = 0
+        · subst aligned
+          simp only [↓reduceIte, Bind.bind, Option.bind, Pure.pure, Option.some.injEq] at ok
+          subst ok
+          rw [bitstringListBits]
+          simp only [ihT, Option.bind_some, Option.map_some, toBits_append_aligned]
+        · simp [aligned] at ok
+      | cons h t =>
+        simp only [htail] at ok
+        cases hhead : iodataBytes (.cons h t) with
+        | none => simp [hhead] at ok
+        | some first =>
+          simp only [hhead, Bind.bind, Option.bind, Pure.pure, Option.some.injEq] at ok
+          subst ok
+          have ihH := ihHead first hhead
+          rw [bitstringListBits]
+          simp only [ihH, ihT, Option.bind_some, Option.map_some, toBits_append_aligned]
+      | _ => simp [htail, iodataBytes] at ok
+  | _ => simp [iodataBytes] at ok
+
+/-- On any list (`[]` or `[_ | _]`), `list_to_bitstring/1` agrees with `iolist_to_binary/1`
+whenever `iolist_to_binary/1` succeeds. -/
+public theorem list_to_bitstring_of_iolist_to_binary (input result : Term)
+    (isList : input = .nil ∨ ∃ head tail, input = .cons head tail)
+    (ok : «iolist_to_binary/1» input = .ok result) :
+    «list_to_bitstring/1» input = .ok result := by
+  cases hio : iodataBytes input with
+  | none => simp [«iolist_to_binary/1», hio] at ok
+  | some bytes =>
+    simp only [«iolist_to_binary/1», hio, Except.ok.injEq] at ok
+    subst result
+    have hbits := bitstringListBits_of_iodataBytes input bytes hio
+    rcases isList with rfl | ⟨head, tail, rfl⟩
+    · simp [iodataBytes] at hio
+      subst bytes
+      rfl
+    · simp [«list_to_bitstring/1», hbits, Term.Bitstring.ofBits_toBits_aligned]
 
 end Erlang.erlang

@@ -146,16 +146,34 @@ defmodule LynxTest do
       end
     end
 
-    test "verifies laws calling :erlang.atom_to_list/1" do
+    test "verifies laws calling :erlang.atom_to_list/1 and :erlang.list_to_bitstring/1" do
       {:module, _module, binary, _} =
         defmodule ConversionBifs do
           @compile :debug_info
 
           def atom_to_list_literal, do: :erlang.atom_to_list(:hi) == ~c"hi"
+          def empty_list_to_bitstring, do: :erlang.list_to_bitstring([]) == <<>>
+
+          def byte_list_to_bitstring,
+            do: :erlang.list_to_bitstring([1]) == <<1>>
         end
 
       laws = [
-        %{name: {:atom_literal, []}, ensures: :atom_to_list_literal, proof: "rfl"}
+        %{name: {:atom_literal, []}, ensures: :atom_to_list_literal, proof: "rfl"},
+        %{
+          name: {:empty_bitstring, []},
+          ensures: :empty_list_to_bitstring,
+          proof: ~LEAN"simp [«empty_list_to_bitstring/0», Erlang.erlang.list_to_bitstring_nil]"
+        },
+        %{
+          name: {:byte_bitstring, []},
+          ensures: :byte_list_to_bitstring,
+          proof: ~LEAN"""
+          simp only [«byte_list_to_bitstring/0»]
+          rw [Erlang.erlang.list_to_bitstring_byte_cons 1 .nil ⟨#[]⟩ 0 (Lynx.Term.Bitstring.valid_aligned _) (by omega) (by omega) Erlang.erlang.list_to_bitstring_nil]
+          rfl
+          """
+        }
       ]
 
       assert [%{status: :ok, diagnostics: []}, %{status: :ok, diagnostics: []}] =
