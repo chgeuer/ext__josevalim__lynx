@@ -383,8 +383,8 @@ theorem serve_publishes {callbacks : Callbacks} {invariant : Term → Prop}
     (times : ∀ duration, action = .timeout duration → ok.receives self (.atom "timeout")) :
     Result.Publishes ok self none (serve dispatcher server action) := by
   match dispatcher with
-  | ⟨_, _, _, none, _⟩ => unfold serve; exact .error
-  | ⟨pure, call, resolve, some inner, exports⟩ =>
+  | ⟨_, _, _, _, none, _⟩ => unfold serve; exact .error
+  | ⟨pure, seq, call, resolve, some inner, exports⟩ =>
     unfold serve
     have rest : ∀ (server' : Server) action, server'.callbacks = callbacks → invariant server'.state →
         Delivers ok self action → Result.Publishes ok self none (serve inner server' action) :=

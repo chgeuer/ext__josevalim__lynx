@@ -941,9 +941,8 @@ defmodule Lynx.RunnerDiagnosticsTest do
                Lynx.Term.integer 3
              has type
                Lynx.Term
-             of sort `Type` but is expected to have type
-               Lynx.Result
-             of sort `Type 1`
+             but is expected to have type
+               Lynx.Sequential
              """)
   end
 

@@ -1,6 +1,7 @@
 module
 
 public import Lynx.Term.DataTypes
+public import Lynx.Term.Sequential
 
 public section
 
@@ -132,9 +133,31 @@ calls of other programs effectful, so they do not return there either. -/
       | none => .error
         (Exception.exhaustedBy
           "the depth ran out, as each receive and each call of a function value takes one level; prove the law at a larger depth")
+    | .ok (.sequential _, _) => .error
+      (Exception.exhaustedBy
+        "a pure computation called a function value that is not pure")
     | .ok (.effectful _, _) => .error
       (Exception.exhaustedBy
         "a pure computation called a function value that is not pure")
+  seq function arguments :=
+    match lookup table function arguments with
+    | .error exception => Sequential.error exception
+    | .ok (.pure body, captures) => Sequential.ofExcept (body captures arguments)
+    | .ok (.apply body, captures) =>
+      match inner with
+      | some inner => Sequential.ofExcept (body inner captures arguments)
+      | none => Sequential.error
+        (Exception.exhaustedBy
+          "the depth ran out, as each receive and each call of a function value takes one level; prove the law at a larger depth")
+    | .ok (.sequential body, captures) =>
+      match inner with
+      | some inner => body inner captures arguments
+      | none => Sequential.error
+        (Exception.exhaustedBy
+          "the depth ran out, as each receive and each call of a function value takes one level; prove the law at a larger depth")
+    | .ok (.effectful _, _) => Sequential.error
+      (Exception.exhaustedBy
+        "a sequential computation called a function value that is concurrent")
   call function arguments :=
     match lookup table function arguments with
     | .error exception => .error exception
@@ -142,6 +165,12 @@ calls of other programs effectful, so they do not return there either. -/
     | .ok (.apply body, captures) =>
       match inner with
       | some inner => Result.ofExcept (body inner captures arguments)
+      | none => .error
+        (Exception.exhaustedBy
+          "the depth ran out, as each receive and each call of a function value takes one level; prove the law at a larger depth")
+    | .ok (.sequential body, captures) =>
+      match inner with
+      | some inner => Result.ofSequential (body inner captures arguments)
       | none => .error
         (Exception.exhaustedBy
           "the depth ran out, as each receive and each call of a function value takes one level; prove the law at a larger depth")
@@ -172,6 +201,14 @@ theorem pure_pure {table : FunTable} {external : Bool} {depth arity : Nat} {modu
     (ofTable table depth).pure (.function external module name arity captures) arguments = body captures arguments := by
   cases depth <;> simp [ofTable, step, lookup, entry, size]
 
+theorem seq_pure {table : FunTable} {external : Bool} {depth arity : Nat} {module name : String} {captures arguments : Array Term}
+    {body : Array Term → PureFun}
+    (entry : find table module name arity = some (.pure body))
+    (size : arguments.size = arity) :
+    (ofTable table depth).seq (.function external module name arity captures) arguments =
+      Sequential.ofExcept (body captures arguments) := by
+  cases depth <;> simp [ofTable, step, lookup, entry, size]
+
 theorem call_pure {table : FunTable} {external : Bool} {depth arity : Nat} {module name : String} {captures arguments : Array Term}
     {body : Array Term → PureFun}
     (entry : find table module name arity = some (.pure body))
@@ -189,12 +226,36 @@ theorem pure_apply {table : FunTable} {external : Bool} {depth arity : Nat} {mod
       body (ofTable table depth) captures arguments := by
   simp [ofTable, step, lookup, entry, size]
 
+theorem seq_apply {table : FunTable} {external : Bool} {depth arity : Nat} {module name : String} {captures arguments : Array Term}
+    {body : Dispatcher → Array Term → PureFun}
+    (entry : find table module name arity = some (.apply body))
+    (size : arguments.size = arity) :
+    (ofTable table (depth + 1)).seq (.function external module name arity captures) arguments =
+      Sequential.ofExcept (body (ofTable table depth) captures arguments) := by
+  simp [ofTable, step, lookup, entry, size]
+
 theorem call_apply {table : FunTable} {external : Bool} {depth arity : Nat} {module name : String} {captures arguments : Array Term}
     {body : Dispatcher → Array Term → PureFun}
     (entry : find table module name arity = some (.apply body))
     (size : arguments.size = arity) :
     (ofTable table (depth + 1)).call (.function external module name arity captures) arguments =
       Result.ofExcept (body (ofTable table depth) captures arguments) := by
+  simp [ofTable, step, lookup, entry, size]
+
+theorem seq_sequential {table : FunTable} {external : Bool} {depth arity : Nat} {module name : String} {captures arguments : Array Term}
+    {body : Dispatcher → Array Term → SeqFun}
+    (entry : find table module name arity = some (.sequential body))
+    (size : arguments.size = arity) :
+    (ofTable table (depth + 1)).seq (.function external module name arity captures) arguments =
+      body (ofTable table depth) captures arguments := by
+  simp [ofTable, step, lookup, entry, size]
+
+theorem call_sequential {table : FunTable} {external : Bool} {depth arity : Nat} {module name : String} {captures arguments : Array Term}
+    {body : Dispatcher → Array Term → SeqFun}
+    (entry : find table module name arity = some (.sequential body))
+    (size : arguments.size = arity) :
+    (ofTable table (depth + 1)).call (.function external module name arity captures) arguments =
+      Result.ofSequential (body (ofTable table depth) captures arguments) := by
   simp [ofTable, step, lookup, entry, size]
 
 theorem call_effectful {table : FunTable} {external : Bool} {depth arity : Nat} {module name : String} {captures arguments : Array Term}
@@ -213,22 +274,36 @@ theorem pure_apply_zero {table : FunTable} {external : Bool} {arity : Nat} {modu
     (ofTable table 0).pure (.function external module name arity captures) arguments = .error .exhausted := by
   simp [ofTable, step, lookup, entry, size]
 
+theorem seq_sequential_zero {table : FunTable} {external : Bool} {arity : Nat} {module name : String} {captures arguments : Array Term}
+    {body : Dispatcher → Array Term → SeqFun}
+    (entry : find table module name arity = some (.sequential body))
+    (size : arguments.size = arity) :
+    (ofTable table 0).seq (.function external module name arity captures) arguments = Sequential.exhausted := by
+  simp [ofTable, step, lookup, entry, size]
+
 end Lynx.Dispatcher
 
 namespace Lynx
 
 /-- Monads whose computations call function values through a dispatcher: `Except`
-for code that is pure apart from such calls, and `Result` for other code. -/
+for code that is pure apart from such calls, `Sequential` for sequential code,
+and `Result` for concurrent code. -/
 class Dispatch (m : Type → Type u) where
   dispatch : Dispatcher → Term → Array Term → m Term
 
 instance : Dispatch (Except Exception) := ⟨Dispatcher.pure⟩
+instance : Dispatch @Sequential := ⟨Dispatcher.seq⟩
 instance : Dispatch @Result := ⟨Dispatcher.call⟩
 
 @[simp] theorem dispatch_except (dispatcher : Dispatcher) (function : Term)
     (arguments : Array Term) :
     (Dispatch.dispatch dispatcher function arguments : Except Exception Term) =
       dispatcher.pure function arguments := rfl
+
+@[simp] theorem dispatch_sequential (dispatcher : Dispatcher) (function : Term)
+    (arguments : Array Term) :
+    (Dispatch.dispatch dispatcher function arguments : Sequential Term) =
+      dispatcher.seq function arguments := rfl
 
 @[simp] theorem dispatch_result (dispatcher : Dispatcher) (function : Term)
     (arguments : Array Term) :

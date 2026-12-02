@@ -1948,5 +1948,38 @@ theorem Term.eq_of_identicalEntries : ∀ {first second : List (Term × Term)},
   | [], _ :: _, same | _ :: _, [], same => by simp [Term.identicalEntries] at same
 end
 
+mutual
+/-- Every term is identical to itself. -/
+theorem Term.identical_refl : ∀ (term : Term), Term.identical term term = true
+  | .integer _ => by simp [Term.identical]
+  | .float f => by simp [Term.identical]
+  | .atom _ => by simp [Term.identical]
+  | .reference _ => by simp [Term.identical]
+  | .function _ _ _ _ captures => by
+    simpa [Term.identical] using Term.identicalList_refl captures.toList
+  | .pid _ => by simp [Term.identical]
+  | .tuple items => by
+    simpa [Term.identical] using Term.identicalList_refl items.toList
+  | .map entries => Term.identicalEntries_refl entries
+  | .nil => rfl
+  | .cons head tail => by
+    simp [Term.identical, Term.identical_refl head, Term.identical_refl tail]
+  | .bitstring _ _ _ => by simp [Term.identical]
+
+/-- Every list of terms is identical to itself. -/
+theorem Term.identicalList_refl : ∀ (terms : List Term), Term.identicalList terms terms = true
+  | [] => rfl
+  | head :: rest => by
+    simp [Term.identicalList, Term.identical_refl head, Term.identicalList_refl rest]
+
+/-- Every list of map bindings is identical to itself. -/
+theorem Term.identicalEntries_refl : ∀ (entries : List (Term × Term)),
+    Term.identicalEntries entries entries = true
+  | [] => rfl
+  | (key, value) :: rest => by
+    simp [Term.identicalEntries, Term.identical_refl key, Term.identical_refl value,
+      Term.identicalEntries_refl rest]
+end
+
 end Lynx
 

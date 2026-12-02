@@ -1068,6 +1068,10 @@ what the process waits for, which evaluating its computation is not needed for. 
                                  tasks := [(processId, ⟨next value, finish, none⟩)] }) domain
   | _ => []
 
+@[simp] theorem Task.choices_none {α γ : Type} (state : State) (processId : PID)
+    (computation : Result γ) (finish : Except Exception γ → Option (Except Exception α)) :
+    Task.choices state processId ⟨computation, finish, none⟩ = [] := rfl
+
 /-- Whether a process waits for a signal: for anything but the value it chooses. -/
 @[expose] def Task.waits (task : Task α) : Bool :=
   match task.wait with

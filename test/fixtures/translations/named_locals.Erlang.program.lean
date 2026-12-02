@@ -47,6 +47,15 @@ theorem «named_locals:-self_reference/0-fun-0-/0».pure (depth : Nat) {external
     (arguments := #[]) «named_locals:-self_reference/0-fun-0-/0».entry (by rfl)
 
 @[simp]
+theorem «named_locals:-self_reference/0-fun-0-/0».seq (depth : Nat) {external : Bool} :
+    Lynx.Dispatcher.seq (Lynx.Dispatcher.ofTable fun_table depth)
+        (Lynx.Term.function external "named_locals" "-self_reference/0-fun-0-" 0 #[]) #[] =
+      Lynx.Sequential.ofExcept Erlang.named_locals.«-self_reference/0-fun-0-/0» :=
+  Lynx.Dispatcher.seq_pure (table := fun_table) (external := external) (depth := depth) (module :=
+    "named_locals") (name := "-self_reference/0-fun-0-") (arity := 0) (captures := #[])
+    (arguments := #[]) «named_locals:-self_reference/0-fun-0-/0».entry (by rfl)
+
+@[simp]
 theorem «named_locals:-self_reference/0-fun-0-/0».call (depth : Nat) {external : Bool} :
     Lynx.Dispatcher.call (Lynx.Dispatcher.ofTable fun_table depth)
         (Lynx.Term.function external "named_locals" "-self_reference/0-fun-0-" 0 #[]) #[] =
@@ -72,6 +81,18 @@ theorem «named_locals:-named/2-fun-0-/1».pure (depth : Nat) {external : Bool} 
       Erlang.named_locals.«-named/2-fun-0-/2» (Lynx.Dispatcher.ofTable fun_table depth) vcap1
         varg1 :=
   Lynx.Dispatcher.pure_apply (table := fun_table) (external := external) (depth := depth) (module :=
+    "named_locals") (name := "-named/2-fun-0-") (arity := 1) (captures := #[vcap1]) (arguments :=
+    #[varg1]) «named_locals:-named/2-fun-0-/1».entry (by rfl)
+
+@[simp]
+theorem «named_locals:-named/2-fun-0-/1».seq (depth : Nat) {external : Bool} (vcap1 : Lynx.Term)
+    (varg1 : Lynx.Term) :
+    Lynx.Dispatcher.seq (Lynx.Dispatcher.ofTable fun_table (depth + 1))
+        (Lynx.Term.function external "named_locals" "-named/2-fun-0-" 1 #[vcap1]) #[varg1] =
+      Lynx.Sequential.ofExcept
+        (Erlang.named_locals.«-named/2-fun-0-/2» (Lynx.Dispatcher.ofTable fun_table depth) vcap1
+          varg1) :=
+  Lynx.Dispatcher.seq_apply (table := fun_table) (external := external) (depth := depth) (module :=
     "named_locals") (name := "-named/2-fun-0-") (arity := 1) (captures := #[vcap1]) (arguments :=
     #[varg1]) «named_locals:-named/2-fun-0-/1».entry (by rfl)
 

@@ -64,8 +64,8 @@ private def list (items : List Term) : Term := items.foldr .cons .nil
 /-- Allocation changes only the reference counter, for any initial environment. -/
 theorem make_ref_preserves_process_state (env : Environment) :
     («make_ref/0» noFunctions) env =
-      (.ok (.reference (env.currentPid ++ [env.refCounter + 1])),
-        { env with refCounter := env.refCounter + 1 }) := by simp
+      .ok (.reference (env.currentPid ++ [env.refCounter + 1]))
+        { env with refCounter := env.refCounter + 1 } := by simp
 
 /-- The process's previously allocated identities lie below the next reference. -/
 theorem make_ref_fresh (env : Environment) (previous : Nat)
@@ -80,28 +80,26 @@ theorem successive_references_are_distinct (env : Environment) :
     (do
       let first ← («make_ref/0» noFunctions)
       let second ← («make_ref/0» noFunctions)
-      Result.ofExcept («=:=/2» first second)) env =
-    (.ok Term.false, { env with refCounter := env.refCounter + 2 }) := by
-  simp [«=:=/2», Nat.add_assoc]
+      Sequential.ofExcept («=:=/2» first second)) env =
+    .ok Term.false { env with refCounter := env.refCounter + 2 } := by
+  simp [«=:=/2», Nat.add_assoc, Sequential.ok]
 
 theorem reference_type_guard (input : Term) :
     «is_reference/1» input = .ok Term.true ↔ ∃ id, input = .reference id := by
   cases input <;> simp [«is_reference/1», Term.true, Term.false]
 
 theorem make_ref_is_effectful :
-    ¬ Result.IsReadOnly («make_ref/0» noFunctions) ∧ ¬ Result.IsPure («make_ref/0» noFunctions) := by
-  constructor
-  · intro readOnly
-    exact readOnly {}
-  · intro pure
-    exact (show ¬ Result.IsReadOnly («make_ref/0» noFunctions) from fun readOnly => readOnly {})
-      (Result.IsPure.readOnly _ pure)
+    ¬ Sequential.IsReadOnly («make_ref/0» noFunctions) := by
+  intro readOnly
+  have h := readOnly {}
+  cbv at h
+  cases h
 
 /-- Dictionary writes must preserve allocation state between calls. -/
 theorem dictionary_preserves_reference_counter :
     Result.run (do
       let first ← («make_ref/0» noFunctions)
-      let _ ← «put/2» noFunctions (.atom "key") first
+      let (_ : Term) ← «put/2» noFunctions (.atom "key") first
       let second ← («make_ref/0» noFunctions)
       pure (Term.tuple #[first, second])) {} =
     (.ok (.tuple #[.reference [1], .reference [2]]), {
@@ -180,7 +178,7 @@ theorem send_options_rejected :
 theorem dictionary_preserves_mailbox :
     Lynx.sequential (do
       let _ ← «send/2» noFunctions (.pid []) (.integer 7)
-      let _ ← «put/2» noFunctions (.atom "key") (.integer 8)
+      let (_ : Term) ← «put/2» noFunctions (.atom "key") (.integer 8)
       receiveAny) = .ok (.integer 7) := by cbv
 
 /-- Skip unmatched messages and preserve their order on either side of the match. -/
@@ -267,9 +265,9 @@ theorem timeout_handler_scope :
 /-- Guard reads use the receiver's state while the scheduler scans other PIDs. -/
 private def receiveSelf : Result :=
   Result.receiveWith (.atom "infinity") (fun env message =>
-    match Result.toExceptRead (do
+    match Sequential.toExceptRead (do
       let receiver ← («self/0» noFunctions)
-      Result.ofExcept («=:=/2» message receiver)) env (by simp) with
+      Sequential.ofExcept («=:=/2» message receiver)) env (by simp) with
     | .ok (.atom "true") => some message
     | _ => none) (fun reply => .ok (reply.getD .nil))
 
@@ -298,11 +296,13 @@ theorem guard_errors_and_false_preserve_messages :
 
 theorem guard_cannot_perform_process_effects :
     ¬ Result.IsReadOnly («send/2» noFunctions (.pid []) .nil) ∧
-    ¬ Result.IsReadOnly («put/2» noFunctions (.atom "key") .nil) := by
+    ¬ Sequential.IsReadOnly («put/2» noFunctions (.atom "key") .nil) := by
   constructor
   · cbv
   · intro readOnly
-    exact readOnly {}
+    have h := readOnly {}
+    cbv at h
+    cases h
 
 theorem try_success_body_is_outside_handler :
     Lynx.sequential (Result.tryWith (.ok (.integer 7))
@@ -409,9 +409,9 @@ theorem child_exception_is_isolated :
       (.ok (.atom "done"), {}) := by cbv
 
 private def isolatedDictionaries : Result := do
-  let _ ← «put/2» noFunctions (.atom "key") (.atom "parent")
+  let (_ : Term) ← «put/2» noFunctions (.atom "key") (.atom "parent")
   let child ← Result.schedule {} (do
-    let _ ← «put/2» noFunctions (.atom "key") (.atom "child")
+    let (_ : Term) ← «put/2» noFunctions (.atom "key") (.atom "child")
     let _ ← receiveAtom "start"
     «send/2» noFunctions (.pid []) (← «get/1» noFunctions (.atom "key"))) (fun pid => .ok (Term.pid pid))
   let _ ← «send/2» noFunctions child (.atom "start")

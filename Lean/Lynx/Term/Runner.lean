@@ -254,6 +254,27 @@ theorem run_reaches (computation : Result α) (env : Environment) (choices : Lis
       computation = .error exception ∧ env = final := by
   cases computation <;> simp_all
 
+@[simp] theorem ofSequential_run (computation : Sequential α) (env : Environment)
+    (choices : List ScheduleChoice) :
+    (ofSequential computation).run env choices = match computation env with
+      | .ok value env' => (.ok value, env')
+      | .error exception env' => (.error exception, env')
+      | .exhausted => (.error .exhausted, env) := by
+  unfold ofSequential
+  rw [get_continuation_apply]
+  cases h : computation env with
+  | ok value env' =>
+    dsimp only
+    split <;> rename_i same
+    · rw [Environment.eq_of_identical same]; simp
+    · simp
+  | error exception env' =>
+    dsimp only
+    split <;> rename_i same
+    · rw [Environment.eq_of_identical same]; simp
+    · simp
+  | exhausted => simp
+
 end Result
 
 end Lynx

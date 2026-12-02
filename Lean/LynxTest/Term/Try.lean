@@ -68,7 +68,7 @@ private def noFunctions : Dispatcher := Dispatcher.ofTable [] 0
 /-- State changes in the protected computation remain visible in its handler. -/
 theorem protected_effects_survive_failure :
     Result.run (Result.tryWith (do
-      let _ ← «put/2» noFunctions (.atom "key") (.atom "protected")
+      let (_ : Term) ← «put/2» noFunctions (.atom "key") (.atom "protected")
       Result.ofExcept («throw/1» (.atom "failure")))
       Result.ok (fun exception => do
         let value ← «get/1» noFunctions (.atom "key")
@@ -78,10 +78,10 @@ theorem protected_effects_survive_failure :
 private def cleanup (computation : Result) : Result :=
   Result.tryWith computation
     (fun value => do
-      let _ ← «put/2» noFunctions (.atom "cleanup") (.atom "done")
+      let (_ : Term) ← «put/2» noFunctions (.atom "cleanup") (.atom "done")
       pure value)
     (fun exception => do
-      let _ ← «put/2» noFunctions (.atom "cleanup") (.atom "done")
+      let (_ : Term) ← «put/2» noFunctions (.atom "cleanup") (.atom "done")
       .error exception)
 
 theorem cleanup_runs_on_success_and_failure :

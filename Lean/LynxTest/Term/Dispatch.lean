@@ -263,6 +263,34 @@ theorem loaded_by_table :
       (.ok Term.true, .error .exhausted, .error (.error (.atom "badarg"))) := by
   cbv
 
+private def seqEntries : Term.FunTable := [
+  define "bump" 1 <| .sequential fun _ _ args =>
+    match args.toList with
+    | [.integer n] => do
+      let prev ← Erlang.erlang.«get/1» (Dispatcher.ofTable [] 0) (.atom "acc")
+      let _ ← Erlang.erlang.«put/2» (Dispatcher.ofTable [] 0) (.atom "acc") (.integer n)
+      pure prev
+    | _ => Sequential.error (.error (.atom "badarg")),
+  define "inc" 1 <| .pure fun _ args =>
+    match args.toList with
+    | [.integer n] => .ok (.integer (n + 1))
+    | _ => .error (.error (.atom "badarg")),
+  define "conc" 0 <| .effectful fun _ _ _ => .ok (.atom "conc")
+]
+
+theorem sequential_dispatch_entries :
+    ((Dispatcher.ofTable seqEntries 1).seq (fn "bump" 1) #[.integer 42] {}) =
+      .ok (.atom "undefined") { pdict := [(.atom "acc", .integer 42)] } ∧
+    ((Dispatcher.ofTable seqEntries 0).seq (fn "bump" 1) #[.integer 42] {}) = .exhausted ∧
+    ((Dispatcher.ofTable seqEntries 0).seq (fn "inc" 1) #[.integer 4] {}) =
+      .ok (.integer 5) {} ∧
+    ((Dispatcher.ofTable seqEntries 1).seq (fn "conc" 0) #[] {}) = .exhausted ∧
+    ((Dispatcher.ofTable seqEntries 1).pure (fn "bump" 1) #[.integer 42]) = .error .exhausted ∧
+    ((Dispatcher.ofTable seqEntries 1).call (fn "bump" 1) #[.integer 42]).run {} =
+      (.ok (.atom "undefined"), { pdict := [(.atom "acc", .integer 42)] }) := by
+  repeat' apply And.intro
+  all_goals cbv
+
 end LynxTest.Term.Dispatch
 
 run_cmd do

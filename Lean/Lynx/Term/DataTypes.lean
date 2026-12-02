@@ -722,6 +722,30 @@ end Lynx.Term
 
 namespace Lynx
 
+/-- The outcome of a sequential computation: a value or an exception together
+with the updated process environment, or `exhausted` when it does not return.
+`exhausted` is the least element of the order used by partial fixed points. -/
+public inductive SeqOut (α : Type) where
+  | ok : α → Environment → SeqOut α
+  | error : Exception → Environment → SeqOut α
+  | exhausted : SeqOut α
+deriving Repr
+
+/-- A single-process computation that reads and updates only its own
+`Environment`, with no concurrent process requests. -/
+@[expose] public def Sequential (α : Type := Term) : Type := Environment → SeqOut α
+
+end Lynx
+
+namespace Lynx.Term
+
+/-- Completed sequential calls cannot contain concurrent runtime requests. -/
+public abbrev SeqFun := Array Term → Sequential Term
+
+end Lynx.Term
+
+namespace Lynx
+
 /-- Calls function values through the program table. Translated definitions that
 are not pure receive it as their first parameter, so calls to function values
 are ordinary calls rather than runtime requests. -/
@@ -729,6 +753,9 @@ public structure Dispatcher where
   /-- Call from a computation returning `Except`. Entries that are not pure apart
   from their own calls to function values do not return. -/
   pure : Term → Array Term → Except Exception Term
+  /-- Call from a computation returning `Sequential`. Entries that are
+  concurrent do not return. -/
+  seq : Term → Array Term → Sequential Term
   /-- Call from a computation returning `Result`. -/
   call : Term → Array Term → Result Term
   /-- The function value named `Module:Name/Arity`, when the program has one. -/
@@ -751,6 +778,7 @@ public inductive FunEntry where
   | pure (body : Array Term → PureFun)
   /-- Pure apart from calling function values. -/
   | apply (body : Dispatcher → Array Term → PureFun)
+  | sequential (body : Dispatcher → Array Term → SeqFun)
   | effectful (body : Dispatcher → Array Term → Fun)
 
 /-- A function of the program, named by the module, name, and arity the

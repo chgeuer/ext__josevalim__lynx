@@ -14,7 +14,7 @@ set_option «match».ignoreUnusedAlts true
 
 def «plain/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith (Lynx.Term.atom "infinity")
       (fun (_lynxReceiveEnv : Lynx.Environment) (_0 : Lynx.Term) =>
         (match _0 with
@@ -32,7 +32,7 @@ def «plain/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
 
 def «selective/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith (Lynx.Term.atom "infinity")
       (fun (_lynxReceiveEnv : Lynx.Environment) (_3 : Lynx.Term) =>
         (let lynxReceiveNext := fun (_ : Unit) =>
@@ -44,7 +44,7 @@ def «selective/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Res
           match _3 with
           | Lynx.Term.tuple ⟨[_2, vX]⟩ =>
             match
-              (Lynx.Result.toExceptRead (Lynx.Result.ofExcept (Erlang.erlang.«=:=/2» _2 _0))
+              (Lynx.Sequential.toExceptRead (Lynx.Sequential.ofExcept (Erlang.erlang.«=:=/2» _2 _0))
                 _lynxReceiveEnv (by simp (config := { maxDischargeDepth := 64 }))) with
             | Except.ok (Lynx.Term.atom "true") => Option.some (Sum.inl vX)
             | _ => lynxReceiveNext ()
@@ -63,7 +63,7 @@ def «selective/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Res
 
 def «guarded/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith (Lynx.Term.atom "infinity")
       (fun (_lynxReceiveEnv : Lynx.Environment) (_12 : Lynx.Term) =>
         (let lynxReceiveNext := fun (_ : Unit) =>
@@ -78,8 +78,8 @@ def «guarded/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Resul
                   match _12 with
                   | Lynx.Term.tuple ⟨[_11, vX]⟩ =>
                     match
-                      (Lynx.Result.toExceptRead
-                        (Lynx.Result.ofExcept (Erlang.erlang.«=:=/2» _11 _0)) _lynxReceiveEnv
+                      (Lynx.Sequential.toExceptRead
+                        (Lynx.Sequential.ofExcept (Erlang.erlang.«=:=/2» _11 _0)) _lynxReceiveEnv
                         (by simp (config := { maxDischargeDepth := 64 }))) with
                     | Except.ok (Lynx.Term.atom "true") =>
                       Option.some (Sum.inr (Sum.inr (Sum.inl vX)))
@@ -89,15 +89,17 @@ def «guarded/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Resul
               match _12 with
               | Lynx.Term.tuple ⟨[_8, vX@(Lynx.Term.integer _)]⟩ =>
                 match
-                  (Lynx.Result.toExceptRead
+                  (Lynx.Sequential.toExceptRead
                     (do
-                      let _9 ← Lynx.Result.ofExcept (Erlang.erlang.«=:=/2» _8 _0)
+                      let _9 ← Lynx.Sequential.ofExcept (Erlang.erlang.«=:=/2» _8 _0)
                       let _10 ←
                         (do
                             let _3 ←
-                              Lynx.Result.ofExcept (Erlang.erlang.«>/2» vX (Lynx.Term.integer 0))
-                            Lynx.Result.ofExcept (Erlang.erlang.«and/2» (Lynx.Term.atom "true") _3))
-                      Lynx.Result.ofExcept (Erlang.erlang.«and/2» _9 _10))
+                              Lynx.Sequential.ofExcept
+                                  (Erlang.erlang.«>/2» vX (Lynx.Term.integer 0))
+                            Lynx.Sequential.ofExcept
+                                (Erlang.erlang.«and/2» (Lynx.Term.atom "true") _3))
+                      Lynx.Sequential.ofExcept (Erlang.erlang.«and/2» _9 _10))
                     _lynxReceiveEnv (by simp (config := { maxDischargeDepth := 64 }))) with
                 | Except.ok (Lynx.Term.atom "true") => Option.some (Sum.inr (Sum.inl vX))
                 | _ => lynxReceiveNext ()
@@ -106,20 +108,20 @@ def «guarded/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Resul
           match _12 with
           | Lynx.Term.tuple ⟨[_5, vX]⟩ =>
             match
-              (Lynx.Result.toExceptRead
+              (Lynx.Sequential.toExceptRead
                 (do
-                  let _6 ← Lynx.Result.ofExcept (Erlang.erlang.«=:=/2» _5 _0)
+                  let _6 ← Lynx.Sequential.ofExcept (Erlang.erlang.«=:=/2» _5 _0)
                   let _7 ←
-                    Lynx.Result.tryWith
+                    Lynx.Sequential.tryWith
                         (do
-                          let _1 ← Lynx.Result.ofExcept (Erlang.erlang.«byte_size/1» vX)
-                          Lynx.Result.ofExcept (Erlang.erlang.«==/2» _1 (Lynx.Term.integer 1)))
+                          let _1 ← Lynx.Sequential.ofExcept (Erlang.erlang.«byte_size/1» vX)
+                          Lynx.Sequential.ofExcept (Erlang.erlang.«==/2» _1 (Lynx.Term.integer 1)))
                         (fun vTry => pure vTry)
                         (fun lynxException =>
                           have vT := Lynx.Exception.classTerm lynxException
                           have vR := Lynx.Exception.reason lynxException
                           pure (Lynx.Term.atom "false"))
-                  Lynx.Result.ofExcept (Erlang.erlang.«and/2» _6 _7))
+                  Lynx.Sequential.ofExcept (Erlang.erlang.«and/2» _6 _7))
                 _lynxReceiveEnv (by simp (config := { maxDischargeDepth := 64 }))) with
             | Except.ok (Lynx.Term.atom "true") => Option.some (Sum.inl vX)
             | _ => lynxReceiveNext ()
@@ -141,18 +143,18 @@ def «guarded/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Resul
 
 def «self_guard/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith (Lynx.Term.atom "infinity")
       (fun (_lynxReceiveEnv : Lynx.Environment) (_1 : Lynx.Term) =>
         (let lynxReceiveNext := fun (_ : Unit) => (Option.none : Option Lynx.Term)
           match _1 with
           | Lynx.Term.tuple ⟨[vPid, vX]⟩ =>
             match
-              (Lynx.Result.toExceptRead
-                (Lynx.Result.tryWith
+              (Lynx.Sequential.toExceptRead
+                (Lynx.Sequential.tryWith
                   (do
                     let _0 ← Erlang.erlang.«self/0» lynxDispatch
-                    Lynx.Result.ofExcept (Erlang.erlang.«=:=/2» vPid _0))
+                    Lynx.Sequential.ofExcept (Erlang.erlang.«=:=/2» vPid _0))
                   (fun vTry => pure vTry)
                   (fun lynxException =>
                     have vT := Lynx.Exception.classTerm lynxException
@@ -175,7 +177,7 @@ def «self_guard/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
 
 def «poll/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith (Lynx.Term.integer 0)
       (fun (_lynxReceiveEnv : Lynx.Environment) (_0 : Lynx.Term) =>
         (let lynxReceiveNext := fun (_ : Unit) => (Option.none : Option Lynx.Term)
@@ -195,7 +197,7 @@ def «poll/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
 
 def «timed/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith _0
       (fun (_lynxReceiveEnv : Lynx.Environment) (_2 : Lynx.Term) =>
         (let lynxReceiveNext := fun (_ : Unit) => (Option.none : Option Lynx.Term)
@@ -215,7 +217,7 @@ def «timed/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Result 
 
 def «sleep/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith _0
       (fun (_ : Lynx.Environment) (_ : Lynx.Term) => (Option.none : Option Empty))
       (fun
@@ -229,7 +231,7 @@ def «sleep/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Result 
 def «computed/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Result Lynx.Term := do
   let _2 ← Lynx.Result.ofExcept (Erlang.erlang.«+/2» _0 (Lynx.Term.integer 1))
   (match lynxDispatch with
-    | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+    | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
       Lynx.Result.receiveWith _2
         (fun (_lynxReceiveEnv : Lynx.Environment) (_3 : Lynx.Term) =>
           (match _3 with
@@ -247,7 +249,7 @@ def «computed/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Resu
 
 def «nested/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith (Lynx.Term.atom "infinity")
       (fun (_lynxReceiveEnv : Lynx.Environment) (_4 : Lynx.Term) =>
         (let lynxReceiveNext := fun (_ : Unit) =>
@@ -265,15 +267,15 @@ def «nested/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
           match lynxReceived with
           | Sum.inl vX =>
             match lynxDispatch with
-            | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+            | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
               Lynx.Result.receiveWith (Lynx.Term.integer 0)
                 (fun (_lynxReceiveEnv : Lynx.Environment) (_1 : Lynx.Term) =>
                   (let lynxReceiveNext := fun (_ : Unit) => (Option.none : Option Unit)
                     match _1 with
                     | _0 =>
                       match
-                        (Lynx.Result.toExceptRead
-                          (Lynx.Result.ofExcept (Erlang.erlang.«=:=/2» _1 vX)) _lynxReceiveEnv
+                        (Lynx.Sequential.toExceptRead
+                          (Lynx.Sequential.ofExcept (Erlang.erlang.«=:=/2» _1 vX)) _lynxReceiveEnv
                           (by simp (config := { maxDischargeDepth := 64 }))) with
                       | Except.ok (Lynx.Term.atom "true") => Option.some ()
                       | _ => lynxReceiveNext () :
@@ -296,7 +298,7 @@ def «nested/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
 
 def «bindings/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith (Lynx.Term.atom "infinity")
       (fun (_lynxReceiveEnv : Lynx.Environment) (_0 : Lynx.Term) =>
         (let lynxReceiveNext := fun (_ : Unit) =>
@@ -323,14 +325,14 @@ def «bindings/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
 
 def «repeated/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith (Lynx.Term.integer 0)
       (fun (_lynxReceiveEnv : Lynx.Environment) (_1 : Lynx.Term) =>
         (let lynxReceiveNext := fun (_ : Unit) => (Option.none : Option Lynx.Term)
           match _1 with
           | Lynx.Term.tuple ⟨[vX, _0]⟩ =>
             match
-              (Lynx.Result.toExceptRead (Lynx.Result.ofExcept (Erlang.erlang.«=:=/2» _0 vX))
+              (Lynx.Sequential.toExceptRead (Lynx.Sequential.ofExcept (Erlang.erlang.«=:=/2» _0 vX))
                 _lynxReceiveEnv (by simp (config := { maxDischargeDepth := 64 }))) with
             | Except.ok (Lynx.Term.atom "true") => Option.some vX
             | _ => lynxReceiveNext ()
@@ -348,7 +350,7 @@ def «repeated/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
 
 def «alias/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith (Lynx.Term.atom "infinity")
       (fun (_lynxReceiveEnv : Lynx.Environment) (_0 : Lynx.Term) =>
         (let lynxReceiveNext := fun (_ : Unit) =>
@@ -370,7 +372,7 @@ def «alias/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
 
 def «lists/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith (Lynx.Term.integer 0)
       (fun (_lynxReceiveEnv : Lynx.Environment) (_0 : Lynx.Term) =>
         (let lynxReceiveNext := fun (_ : Unit) =>
@@ -391,21 +393,21 @@ def «lists/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
 
 def «alternatives/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
   match lynxDispatch with
-  | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+  | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
     Lynx.Result.receiveWith (Lynx.Term.integer 0)
       (fun (_lynxReceiveEnv : Lynx.Environment) (_3 : Lynx.Term) =>
         (let lynxReceiveNext := fun (_ : Unit) => (Option.none : Option Lynx.Term)
           match _3 with
           | vX =>
             match
-              (Lynx.Result.toExceptRead
+              (Lynx.Sequential.toExceptRead
                 (do
                   let _1 ←
                     (do
-                        let _0 ← Lynx.Result.ofExcept (Erlang.erlang.«is_integer/1» _3)
-                        Lynx.Result.ofExcept (Erlang.erlang.«not/1» _0))
-                  let _2 ← Lynx.Result.ofExcept (Erlang.erlang.«>/2» _3 (Lynx.Term.integer 0))
-                  Lynx.Result.ofExcept (Erlang.erlang.«or/2» _1 _2))
+                        let _0 ← Lynx.Sequential.ofExcept (Erlang.erlang.«is_integer/1» _3)
+                        Lynx.Sequential.ofExcept (Erlang.erlang.«not/1» _0))
+                  let _2 ← Lynx.Sequential.ofExcept (Erlang.erlang.«>/2» _3 (Lynx.Term.integer 0))
+                  Lynx.Sequential.ofExcept (Erlang.erlang.«or/2» _1 _2))
                 _lynxReceiveEnv (by simp (config := { maxDischargeDepth := 64 }))) with
             | Except.ok (Lynx.Term.atom "true") => Option.some vX
             | _ => lynxReceiveNext () :
@@ -423,7 +425,7 @@ def «alternatives/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term 
 def «sequence/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term := do
   let _ ←
     (match lynxDispatch with
-      | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+      | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
         Lynx.Result.receiveWith (Lynx.Term.integer 0)
           (fun (_ : Lynx.Environment) (_ : Lynx.Term) => (Option.none : Option Empty))
           (fun
@@ -434,7 +436,7 @@ def «sequence/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term := d
           (Lynx.Exception.exhaustedBy
             "the depth ran out, as each receive and each call of a function value takes one level; prove the law at a larger depth"))
   (match lynxDispatch with
-    | Lynx.Dispatcher.mk _ _ _ (Option.some lynxDispatch) _ =>
+    | Lynx.Dispatcher.mk _ _ _ _ (Option.some lynxDispatch) _ =>
       Lynx.Result.receiveWith (Lynx.Term.integer 0)
         (fun (_ : Lynx.Environment) (_ : Lynx.Term) => (Option.none : Option Empty))
         (fun

@@ -23,7 +23,7 @@ private def bitstringConstructor : (bytes : ByteArray) → (lastBits : Fin 8) �
     Lynx.Term.Bitstring.Valid bytes lastBits → Lynx.Term :=
   fun bytes lastBits valid => Lynx.Term.bitstring bytes lastBits valid
 private def referenceConstructor : List Nat → Lynx.Term := Lynx.Term.reference
-private def makeRef : Lynx.Result := Erlang.erlang.«make_ref/0» (Lynx.Dispatcher.ofTable [] 0)
+private def makeRef : Lynx.Sequential := Erlang.erlang.«make_ref/0» (Lynx.Dispatcher.ofTable [] 0)
 
 -- Bit-field proof interfaces are available through ordinary public imports.
 private theorem decodeBigEndian (value width : Nat) :
@@ -95,18 +95,21 @@ private theorem floatZeroEncoding (value : Lynx.Term.FiniteFloat) :
 
 -- Allocation equations remain usable through ordinary public imports.
 private theorem makeRefEquation (env : Lynx.Environment) :
-    makeRef env = (.ok (.reference (env.currentPid ++ [env.refCounter + 1])),
-      { env with refCounter := env.refCounter + 1 }) := by
+    makeRef env = .ok (.reference (env.currentPid ++ [env.refCounter + 1]))
+      { env with refCounter := env.refCounter + 1 } := by
   simp [makeRef]
 
-private theorem makeRefContinuationEquation (next : Lynx.Term → Lynx.Result α)
+private theorem makeRefContinuationEquation (next : Lynx.Term → Lynx.Sequential α)
     (env : Lynx.Environment) :
     (makeRef >>= next) env = next (.reference (env.currentPid ++ [env.refCounter + 1]))
       { env with refCounter := env.refCounter + 1 } := by
   simp [makeRef]
+
 example : Bool → String → String → Nat → Array Lynx.Term → Lynx.Term := Lynx.Term.function
 example (entry : Lynx.Dispatcher → Array Lynx.Term → Array Lynx.Term → Lynx.Result) :
     Lynx.Term.FunTable := [{ module := "m", name := "f", arity := 0, entry := .effectful entry }]
+example (entry : Lynx.Dispatcher → Array Lynx.Term → Array Lynx.Term → Lynx.Sequential) :
+    Lynx.Term.FunTable := [{ module := "m", name := "f", arity := 0, entry := .sequential entry }]
 example (entry : Lynx.Dispatcher → Array Lynx.Term → Array Lynx.Term →
     Except Lynx.Exception Lynx.Term) :
     Lynx.Term.FunTable := [{ module := "m", name := "f", arity := 0, entry := .apply entry }]
@@ -116,6 +119,8 @@ example (entry : Array Lynx.Term → Array Lynx.Term → Except Lynx.Exception L
 example : Lynx.Term.FunTable → Nat → Lynx.Dispatcher := Lynx.Dispatcher.ofTable
 example : Lynx.Dispatcher → Lynx.Term → Array Lynx.Term → Except Lynx.Exception Lynx.Term :=
   Lynx.Dispatcher.pure
+example : Lynx.Dispatcher → Lynx.Term → Array Lynx.Term → Lynx.Sequential :=
+  Lynx.Dispatcher.seq
 example : Lynx.Dispatcher → Lynx.Term → Array Lynx.Term → Lynx.Result := Lynx.Dispatcher.call
 example : Lynx.Result → Lynx.Environment → Lynx.Outcome Lynx.Term × Lynx.Environment :=
   Lynx.Result.run
@@ -204,7 +209,7 @@ example (computation : Lynx.Result α) :
 
 -- Ordinary guard evaluation supports environment reads without process effects.
 example (dispatcher : Lynx.Dispatcher) (env : Lynx.Environment) :
-    Lynx.Result.toExceptRead (Erlang.erlang.«self/0» dispatcher) env
+    Lynx.Sequential.toExceptRead (Erlang.erlang.«self/0» dispatcher) env
         (Erlang.erlang.self_readOnly dispatcher) =
       .ok (.pid env.currentPid) := by rfl
 
@@ -789,10 +794,12 @@ private def expectedDeclarations : Array String := #[
   "Lynx.Dispatcher.ofTable",
   "Lynx.Dispatcher.pure",
   "Lynx.Dispatcher.resolve",
+  "Lynx.Dispatcher.seq",
   "Lynx.Dispatcher.sorted",
   "Lynx.Dispatcher.step",
   "Lynx.Environment",
   "Lynx.Environment.currentPid",
+  "Lynx.Environment.identical",
   "Lynx.Environment.mk",
   "Lynx.Environment.pdict",
   "Lynx.Environment.recorded",
@@ -865,12 +872,15 @@ private def expectedDeclarations : Array String := #[
   "Lynx.Result.guard",
   "Lynx.Result.guardPassed",
   "Lynx.Result.handle",
+  "Lynx.Result.instCoeOutSequential",
   "Lynx.Result.instMonad",
   "Lynx.Result.instMonadExceptOfException",
+  "Lynx.Result.instMonadLiftSequential",
   "Lynx.Result.instMonadStateOfEnvironment",
   "Lynx.Result.isExhausted",
   "Lynx.Result.ofExcept",
   "Lynx.Result.ofExceptWith",
+  "Lynx.Result.ofSequential",
   "Lynx.Result.ok",
   "Lynx.Result.orElse",
   "Lynx.Result.receive",
@@ -888,6 +898,38 @@ private def expectedDeclarations : Array String := #[
   "Lynx.ScheduleChoice.current",
   "Lynx.ScheduleChoice.swap",
   "Lynx.ScheduleChoice.timeout",
+  "Lynx.SeqOut",
+  "Lynx.SeqOut.error",
+  "Lynx.SeqOut.exhausted",
+  "Lynx.SeqOut.instCCPO",
+  "Lynx.SeqOut.instPartialOrder",
+  "Lynx.SeqOut.ok",
+  "Lynx.SeqOut.toOutcome",
+  "Lynx.Sequential",
+  "Lynx.Sequential.IsReadOnly",
+  "Lynx.Sequential.andAlso",
+  "Lynx.Sequential.bind",
+  "Lynx.Sequential.error",
+  "Lynx.Sequential.exhausted",
+  "Lynx.Sequential.get",
+  "Lynx.Sequential.guard",
+  "Lynx.Sequential.guardPassed",
+  "Lynx.Sequential.handle",
+  "Lynx.Sequential.instCCPO",
+  "Lynx.Sequential.instMonad",
+  "Lynx.Sequential.instMonadExceptOfException",
+  "Lynx.Sequential.instMonadLiftExceptException",
+  "Lynx.Sequential.instMonadStateOfEnvironment",
+  "Lynx.Sequential.instPartialOrder",
+  "Lynx.Sequential.isExhausted",
+  "Lynx.Sequential.ofExcept",
+  "Lynx.Sequential.ofExceptWith",
+  "Lynx.Sequential.ok",
+  "Lynx.Sequential.orElse",
+  "Lynx.Sequential.preservesEnv",
+  "Lynx.Sequential.set",
+  "Lynx.Sequential.toExceptRead",
+  "Lynx.Sequential.tryWith",
   "Lynx.Servers.Client.Callbacks",
   "Lynx.Servers.Client.Callbacks.mk",
   "Lynx.Servers.Client.Callbacks.«init/2»",
@@ -1099,8 +1141,10 @@ private def expectedDeclarations : Array String := #[
   "Lynx.Term.FunEntry.apply",
   "Lynx.Term.FunEntry.effectful",
   "Lynx.Term.FunEntry.pure",
+  "Lynx.Term.FunEntry.sequential",
   "Lynx.Term.FunTable",
   "Lynx.Term.PureFun",
+  "Lynx.Term.SeqFun",
   "Lynx.Term.atom",
   "Lynx.Term.bitstring",
   "Lynx.Term.compare",
@@ -1151,6 +1195,7 @@ private def expectedDeclarations : Array String := #[
   "Lynx.instCoeFunResultForallEnvironmentProdOutcome",
   "Lynx.instDispatchExceptException",
   "Lynx.instDispatchResult",
+  "Lynx.instDispatchSequential",
   "Lynx.instInhabitedEnvironment",
   "Lynx.instInhabitedException",
   "Lynx.instInhabitedReceiveTimeout",
@@ -1163,6 +1208,7 @@ private def expectedDeclarations : Array String := #[
   "Lynx.instReprReceiveTimeout",
   "Lynx.instReprRequest",
   "Lynx.instReprScheduleChoice",
+  "Lynx.instReprSeqOut",
   "Lynx.instReprSpawnOptions",
   "Lynx.instReprTerm",
   "Lynx.reachable",

@@ -465,6 +465,164 @@ defmodule LynxTest do
       assert source =~ "partial_fixpoint"
       assert source =~ "| _0 =>\n"
     end
+
+    @tag :tmp_dir
+    test "verifies recursive sequential functions using Process.get/put with partial_fixpoint",
+         %{tmp_dir: tmp_dir} do
+      {:module, module, binary, _} =
+        defmodule SequentialPartialFixpoint do
+          @compile :debug_info
+
+          def tally(n) when is_integer(n) and n > 0 do
+            cur = Process.get(:acc, 0)
+            Process.put(:acc, cur + 1)
+            tally(n - 1)
+          end
+
+          def tally(_n), do: Process.get(:acc, 0)
+
+          def tally_requires(n), do: is_integer(n) and n >= 0
+          def tally_ensures(n), do: tally(n) == n
+        end
+
+      laws = [
+        %{
+          name: {:tally_law, [Lynx.var(:n)]},
+          requires: :tally_requires,
+          ensures: :tally_ensures,
+          proof: ~LEAN"""
+          open Lynx in
+          cases n with
+          | integer v =>
+            have hv : 0 ≤ v := by
+              simp [«tally_requires/1», Erlang.erlang.«is_integer/1»,
+                Erlang.erlang.«>=/2», Lynx.Except.andAlso] at requires
+              by_cases h0 : 0 ≤ v
+              · exact h0
+              · have hlt : compare v 0 = .lt := Int.compare_eq_lt.mpr (by omega)
+                simp [hlt] at requires
+            obtain ⟨k, rfl⟩ : ∃ k : Nat, v = k := ⟨v.toNat, by omega⟩
+            have inv : ∀ (d : Dispatcher) (k : Nat) (acc : Int) (env : Environment),
+                (Erlang.erlang.«get/1» d (.atom "acc") env = .ok (.atom "undefined") env ∧ acc = 0 ∨
+                 Erlang.erlang.«get/1» d (.atom "acc") env = .ok (.integer acc) env) →
+                ∃ env', «tally/1» d (.integer k) env = .ok (.integer (acc + k)) env' := by
+              intro d k
+              induction k with
+              | zero =>
+                intro acc env hget
+                rw [«tally/1».eq_def]
+                rcases hget with ⟨hundef, rfl⟩ | hint
+                · refine ⟨env, ?_⟩
+                  simp [Sequential.guard, Sequential.tryWith, Sequential.andAlso,
+                    Bind.bind, Sequential.bind, Erlang.erlang.«is_integer/1»,
+                    Elixir.Process.«get/2», hundef]
+                · refine ⟨env, ?_⟩
+                  simp [Sequential.guard, Sequential.tryWith, Sequential.andAlso,
+                    Bind.bind, Sequential.bind, Erlang.erlang.«is_integer/1»,
+                    Elixir.Process.«get/2», hint]
+              | succ k ih =>
+                intro acc env hget
+                rw [«tally/1».eq_def]
+                have hgt : Erlang.erlang.«>/2» (.integer ((k + 1 : Nat) : Int)) (.integer 0) =
+                    .ok (.atom "true") := by
+                  have hlt : (0 : Int) < (k : Int) + 1 := by omega
+                  simp [Erlang.erlang.«>/2», Int.compare_eq_gt.mpr hlt]
+                have hput_seq : ∀ (v : Term) (next : Term → Sequential Term) (env0 : Environment),
+                    (Elixir.Process.«put/2» d (.atom "acc") v >>= next) env0 =
+                      next (match (List.findSome? (fun x =>
+                        if Term.equalExact (Term.fuel (.atom "acc") x.fst) (.atom "acc") x.fst
+                        then some x.snd else none) env0.pdict).getD (.atom "undefined") with
+                        | .atom "undefined" => .atom "nil"
+                        | other => other)
+                        ⟨env0.currentPid, env0.refCounter,
+                          (.atom "acc", v) :: env0.pdict.filter (fun e =>
+                            !Term.equalExact (Term.fuel (.atom "acc") e.1) (.atom "acc") e.1),
+                          env0.recorded⟩ := by
+                  intro v next env0
+                  simp [Elixir.Process.«put/2», Erlang.erlang.«put/2», Bind.bind,
+                    Sequential.bind, Sequential.get, Sequential.set, Pure.pure, Sequential.ok]
+                  cases (List.findSome? (fun x =>
+                    if Term.compareExact ((Term.atom "acc").fuel x.fst) (Term.atom "acc") x.fst = .eq
+                    then some x.snd else none) env0.pdict).getD (.atom "undefined") <;>
+                    try rfl
+                  rename_i s
+                  by_cases hs : s = "undefined" <;> simp [hs]
+                let env1 : Environment :=
+                  ⟨env.currentPid, env.refCounter, (.atom "acc", .integer (acc + 1)) ::
+                    env.pdict.filter (fun e => !Term.equalExact (Term.fuel (.atom "acc") e.1) (.atom "acc") e.1),
+                    env.recorded⟩
+                have hget1 : Erlang.erlang.«get/1» d (.atom "acc") env1 = .ok (.integer (acc + 1)) env1 := rfl
+                obtain ⟨env', ihCall⟩ := ih (acc + 1) env1 (.inr hget1)
+                refine ⟨env', ?_⟩
+                rcases hget with ⟨hundef, rfl⟩ | hint
+                · simp only [Sequential.guard, Sequential.tryWith, Sequential.andAlso,
+                    Bind.bind, Sequential.bind, Sequential.ofExcept,
+                    Erlang.erlang.«is_integer/1», hgt, Term.true, Elixir.Process.«get/2»]
+                  rw [hundef]
+                  simp only [Pure.pure, Sequential.ok, Erlang.erlang.«+/2», Erlang.erlang.«-/2»]
+                  have hstep : (Elixir.Process.«put/2» d (.atom "acc") (.integer (0 + 1)) >>= fun _ =>
+                      «tally/1» d (.integer (((k : Int) + 1) - 1))) env =
+                      «tally/1» d (.integer (k : Int)) env1 := by
+                    simpa [env1, show ((k : Int) + 1) - 1 = (k : Int) by omega] using
+                      hput_seq (.integer (0 + 1)) (fun _ => «tally/1» d (.integer (k : Int))) env
+                  change (Elixir.Process.«put/2» d (.atom "acc") (.integer (0 + 1)) >>= fun _ =>
+                      «tally/1» d (.integer (((k : Int) + 1) - 1))) env = _
+                  rw [hstep]
+                  simpa [show ((k : Int) + 1) = 0 + 1 + (k : Int) by omega] using ihCall
+                · simp only [Sequential.guard, Sequential.tryWith, Sequential.andAlso,
+                    Bind.bind, Sequential.bind, Sequential.ofExcept,
+                    Erlang.erlang.«is_integer/1», hgt, Term.true, Elixir.Process.«get/2»]
+                  rw [hint]
+                  simp only [Pure.pure, Sequential.ok, Erlang.erlang.«+/2», Erlang.erlang.«-/2»]
+                  have hstep : (Elixir.Process.«put/2» d (.atom "acc") (.integer (acc + 1)) >>= fun _ =>
+                      «tally/1» d (.integer (((k : Int) + 1) - 1))) env =
+                      «tally/1» d (.integer (k : Int)) env1 := by
+                    simpa [env1, show ((k : Int) + 1) - 1 = (k : Int) by omega] using
+                      hput_seq (.integer (acc + 1)) (fun _ => «tally/1» d (.integer (k : Int))) env
+                  change (Elixir.Process.«put/2» d (.atom "acc") (.integer (acc + 1)) >>= fun _ =>
+                      «tally/1» d (.integer (((k : Int) + 1) - 1))) env = _
+                  rw [hstep]
+                  simpa [show acc + ((k : Int) + 1) = acc + 1 + (k : Int) by omega] using ihCall
+            refine ⟨0, fun depth _ => ?_⟩
+            have h0 : Erlang.erlang.«get/1» (Dispatcher.ofTable [] depth) (.atom "acc") {} =
+                .ok (.atom "undefined") {} := rfl
+            obtain ⟨env', htally⟩ := inv (Dispatcher.ofTable [] depth) k 0 {} (.inl ⟨h0, rfl⟩)
+            simp [«tally_ensures/1», Lynx.apply_eq, Bind.bind, Sequential.bind, htally,
+              Sequential.ok, Erlang.erlang.«==/2»]
+          | _ =>
+            simp [«tally_requires/1», Erlang.erlang.«is_integer/1», Lynx.Except.andAlso] at requires
+          """
+        }
+      ]
+
+      suffix = ~LEAN"partial_fixpoint"
+
+      assert [
+               %{module: "Elixir.Process", status: :ok, diagnostics: []},
+               %{
+                 module: "Elixir.LynxTest.SequentialPartialFixpoint",
+                 status: :ok,
+                 diagnostics: []
+               },
+               %{
+                 module: "Elixir.LynxTest.SequentialPartialFixpoint._laws",
+                 status: :ok,
+                 diagnostics: []
+               }
+             ] =
+               Lynx.verify(binary, laws,
+                 termination_suffixes: %{{module, :tally, 1} => suffix},
+                 debug_dir: tmp_dir,
+                 debug: :lean,
+                 cache: false
+               )
+
+      source =
+        File.read!(Path.join([tmp_dir | String.split(Atom.to_string(module), ".")]) <> ".lean")
+
+      assert source =~ "Lynx.Sequential Lynx.Term"
+      assert source =~ "partial_fixpoint"
+    end
   end
 
   describe "~LEAN" do

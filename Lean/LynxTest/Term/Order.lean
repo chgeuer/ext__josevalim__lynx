@@ -218,6 +218,69 @@ theorem chunkedLookup_rejected :
   rw [chunkedLookup.eq_def]
   simp [Erlang.erlang.«>/2», Ordering.isGT_iff_eq_gt, Int.compare_eq_gt]
 
+/-- Sequential `partial_fixpoint` loop: recursive call appears on the RHS of
+`bind` after `Process.get/1` and `Process.put/2`, exercising `MonoBind @Sequential`. -/
+private def seqAccumulate (d : Dispatcher) (x : Term) : Sequential Term :=
+  Sequential.guard (Sequential.ofExcept (Erlang.erlang.«is_integer/1» x))
+    (fun _ =>
+      Sequential.guard (Sequential.ofExcept (Erlang.erlang.«>/2» x (.integer 0)))
+        (fun _ => do
+          let prev ← Erlang.erlang.«get/1» d (.atom "acc")
+          let cur ← Sequential.ofExcept (match prev with
+            | .integer k => .ok (.integer k)
+            | _ => .ok (.integer 0))
+          let nextAcc ← Sequential.ofExcept (Erlang.erlang.«+/2» cur x)
+          let _ ← Erlang.erlang.«put/2» d (.atom "acc") nextAcc
+          let sub ← Sequential.ofExcept (Erlang.erlang.«-/2» x (.integer 1))
+          let rest ← seqAccumulate d sub
+          Sequential.ofExcept (Erlang.erlang.«+/2» rest (.integer 1)))
+        (fun _ => Erlang.erlang.«get/1» d (.atom "acc")))
+    (fun _ => Sequential.error (.error (.atom "badarg")))
+partial_fixpoint
+
+theorem seqAccumulate_three :
+    Lynx.sequential (seqAccumulate (Dispatcher.ofTable [] 0) (.integer 3)) = .ok (Term.integer 9) := by
+  simp only [Lynx.sequential_ofSequential]
+  rw [seqAccumulate.eq_def]
+  simp [Erlang.erlang.«is_integer/1», Erlang.erlang.«>/2», Erlang.erlang.«get/1»,
+    Erlang.erlang.«put/2», Erlang.erlang.«+/2», Sequential.guard]
+  rw [seqAccumulate.eq_def]
+  simp [Erlang.erlang.«is_integer/1», Erlang.erlang.«>/2», Erlang.erlang.«get/1»,
+    Erlang.erlang.«put/2», Erlang.erlang.«+/2», Sequential.guard]
+  rw [seqAccumulate.eq_def]
+  simp [Erlang.erlang.«is_integer/1», Erlang.erlang.«>/2», Erlang.erlang.«get/1»,
+    Erlang.erlang.«put/2», Erlang.erlang.«+/2», Sequential.guard]
+  rw [seqAccumulate.eq_def]
+  simp [Erlang.erlang.«is_integer/1», Erlang.erlang.«>/2», Erlang.erlang.«get/1», Sequential.guard]
+  rfl
+
+private def seqLoopDiverge (d : Dispatcher) (x : Term) : Sequential Term := do
+  let _ ← Erlang.erlang.«put/2» d (.atom "loop") x
+  seqLoopDiverge d x
+partial_fixpoint
+
+theorem seqLoopDiverge_exhausted (d : Dispatcher) (x : Term) (env : Environment) :
+    seqLoopDiverge d x env = .exhausted := by
+  have post : ∀ env' v outEnv, seqLoopDiverge d x env' = .ok v outEnv → False := by
+    apply seqLoopDiverge.fixpoint_induct d x
+      (motive := fun f => ∀ env' v outEnv, f env' = .ok v outEnv → False)
+    · exact Sequential.admissible_success (fun _ _ _ => False)
+    · intro f ih env' v outEnv h
+      exact ih _ v outEnv h
+  cases h : seqLoopDiverge d x env with
+  | exhausted => rfl
+  | ok v outEnv => exact absurd h (post env v outEnv)
+  | error e outEnv =>
+    exfalso
+    have postErr : ∀ env' e outEnv, seqLoopDiverge d x env' = .error e outEnv → False := by
+      apply seqLoopDiverge.fixpoint_induct d x
+        (motive := fun f => ∀ env' e outEnv, f env' = .error e outEnv → False)
+      · exact Sequential.admissible_of_bottom
+          (fun _ out => ∀ e outEnv, out = .error e outEnv → False) fun _ => by simp
+      · intro f ih env' e outEnv h'
+        exact ih _ e outEnv h'
+    exact postErr env e outEnv h
+
 end LynxTest.Term.Order
 
 run_cmd LynxTest.ProofAudit.checkModule `LynxTest.Term.Order

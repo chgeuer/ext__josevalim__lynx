@@ -2,6 +2,7 @@ module
 
 public import Lynx.Term.DataTypes
 public import Lynx.Term.Except
+public import Lynx.Term.Sequential
 public import Init.Internal.Order.Basic
 import all Init.Internal.Order.Basic
 
@@ -248,3 +249,216 @@ private theorem bot_rel (computation : Except Exception α) :
   · exact PartialOrder.rel_refl
 
 end Lynx.Except
+
+namespace Lynx.SeqOut
+open Lean.Order
+
+instance instPartialOrder : PartialOrder (SeqOut α) :=
+  inferInstanceAs (PartialOrder (FlatOrder (.exhausted : SeqOut α)))
+
+noncomputable instance instCCPO : CCPO (SeqOut α) :=
+  inferInstanceAs (CCPO (FlatOrder (.exhausted : SeqOut α)))
+
+end Lynx.SeqOut
+
+namespace Lynx.Sequential
+open Lean.Order
+
+/-! Sequential computations approximate an environment-transforming computation
+pointwise over `Environment` into the flat order on `SeqOut α` with bottom
+`SeqOut.exhausted`. Both arguments of `bind` are monotone, so `partial_fixpoint`
+proves monotonicity of translated sequential bodies itself. -/
+
+instance instPartialOrder : PartialOrder (Sequential α) :=
+  inferInstanceAs (PartialOrder (Environment → SeqOut α))
+
+noncomputable instance instCCPO : CCPO (Sequential α) :=
+  inferInstanceAs (CCPO (Environment → SeqOut α))
+
+private theorem rel_cases {left right : SeqOut α} (below : left ⊑ right) :
+    left = .exhausted ∨ left = right := by
+  change FlatOrder.rel _ _ at below
+  cases below
+  · exact .inl rfl
+  · exact .inr rfl
+
+private theorem bot_rel (out : SeqOut α) : (.exhausted : SeqOut α) ⊑ out := FlatOrder.rel.bot
+
+instance : MonoBind @Sequential where
+  bind_mono_left := by
+    intro α β f₁ f₂ g below env
+    dsimp only [Bind.bind, Sequential.bind]
+    rcases rel_cases (below env) with bottom | same
+    · rw [bottom]; exact bot_rel _
+    · rw [same]; exact PartialOrder.rel_refl
+  bind_mono_right := by
+    intro α β f g₁ g₂ below env
+    dsimp only [Bind.bind, Sequential.bind]
+    cases f env with
+    | exhausted => exact PartialOrder.rel_refl
+    | error _ _ => exact PartialOrder.rel_refl
+    | ok v env' => exact below v env'
+
+/-- Fixed-point induction on a `SeqOut` property that holds at `exhausted`. -/
+theorem admissible_seqOut_of_bottom (property : SeqOut α → Prop)
+    (bottom : property .exhausted) : admissible property :=
+  admissible_flatOrder (b := (.exhausted : SeqOut α)) property bottom
+
+/-- Pointwise fixed-point induction at a given initial environment. -/
+theorem admissible_at (env : Environment) (property : SeqOut α → Prop)
+    (bottom : property .exhausted) :
+    admissible (fun computation : Sequential α => property (computation env)) :=
+  admissible_apply (fun _ (out : SeqOut α) => property out) env
+    (admissible_seqOut_of_bottom property bottom)
+
+/-- Fixed-point induction can establish any pointwise property over `Environment`
+that holds at `SeqOut.exhausted`. -/
+theorem admissible_of_bottom (property : Environment → SeqOut α → Prop)
+    (bottom : ∀ env, property env .exhausted) :
+    admissible (fun computation : Sequential α => ∀ env, property env (computation env)) :=
+  admissible_pi_apply (fun env (out : SeqOut α) => property env out) fun env =>
+    admissible_seqOut_of_bottom (property env) (bottom env)
+
+/-- Postconditions on successful sequential returns hold vacuously at the bottom. -/
+theorem admissible_success (post : Environment → α → Environment → Prop) :
+    admissible (fun computation : Sequential α =>
+      ∀ env value env', computation env = .ok value env' → post env value env') :=
+  admissible_of_bottom
+    (fun env out => ∀ value env', out = .ok value env' → post env value env')
+    fun _ => by simp
+
+theorem admissible_returns1 (post : α₁ → Environment → β → Environment → Prop) :
+    admissible (fun f : α₁ → Sequential β =>
+      ∀ a₁ env v env', f a₁ env = .ok v env' → post a₁ env v env') :=
+  admissible_pi_apply
+    (fun a₁ (g : Sequential β) => ∀ env v env', g env = .ok v env' → post a₁ env v env')
+    fun a₁ => admissible_success (post a₁)
+
+theorem admissible_returns2 (post : α₁ → α₂ → Environment → β → Environment → Prop) :
+    admissible (fun f : α₁ → α₂ → Sequential β =>
+      ∀ a₁ a₂ env v env', f a₁ a₂ env = .ok v env' → post a₁ a₂ env v env') :=
+  admissible_pi_apply
+    (fun a₁ (g : α₂ → Sequential β) =>
+      ∀ a₂ env v env', g a₂ env = .ok v env' → post a₁ a₂ env v env')
+    fun a₁ => admissible_returns1 (post a₁)
+
+theorem admissible_returns3 (post : α₁ → α₂ → α₃ → Environment → β → Environment → Prop) :
+    admissible (fun f : α₁ → α₂ → α₃ → Sequential β =>
+      ∀ a₁ a₂ a₃ env v env', f a₁ a₂ a₃ env = .ok v env' → post a₁ a₂ a₃ env v env') :=
+  admissible_pi_apply
+    (fun a₁ (g : α₂ → α₃ → Sequential β) =>
+      ∀ a₂ a₃ env v env', g a₂ a₃ env = .ok v env' → post a₁ a₂ a₃ env v env')
+    fun a₁ => admissible_returns2 (post a₁)
+
+theorem admissible_returns4 (post : α₁ → α₂ → α₃ → α₄ → Environment → β → Environment → Prop) :
+    admissible (fun f : α₁ → α₂ → α₃ → α₄ → Sequential β =>
+      ∀ a₁ a₂ a₃ a₄ env v env', f a₁ a₂ a₃ a₄ env = .ok v env' → post a₁ a₂ a₃ a₄ env v env') :=
+  admissible_pi_apply
+    (fun a₁ (g : α₂ → α₃ → α₄ → Sequential β) =>
+      ∀ a₂ a₃ a₄ env v env', g a₂ a₃ a₄ env = .ok v env' → post a₁ a₂ a₃ a₄ env v env')
+    fun a₁ => admissible_returns3 (post a₁)
+
+theorem admissible_returns5
+    (post : α₁ → α₂ → α₃ → α₄ → α₅ → Environment → β → Environment → Prop) :
+    admissible (fun f : α₁ → α₂ → α₃ → α₄ → α₅ → Sequential β =>
+      ∀ a₁ a₂ a₃ a₄ a₅ env v env',
+        f a₁ a₂ a₃ a₄ a₅ env = .ok v env' → post a₁ a₂ a₃ a₄ a₅ env v env') :=
+  admissible_pi_apply
+    (fun a₁ (g : α₂ → α₃ → α₄ → α₅ → Sequential β) =>
+      ∀ a₂ a₃ a₄ a₅ env v env',
+        g a₂ a₃ a₄ a₅ env = .ok v env' → post a₁ a₂ a₃ a₄ a₅ env v env')
+    fun a₁ => admissible_returns4 (post a₁)
+
+theorem admissible_returns6
+    (post : α₁ → α₂ → α₃ → α₄ → α₅ → α₆ → Environment → β → Environment → Prop) :
+    admissible (fun f : α₁ → α₂ → α₃ → α₄ → α₅ → α₆ → Sequential β =>
+      ∀ a₁ a₂ a₃ a₄ a₅ a₆ env v env',
+        f a₁ a₂ a₃ a₄ a₅ a₆ env = .ok v env' → post a₁ a₂ a₃ a₄ a₅ a₆ env v env') :=
+  admissible_pi_apply
+    (fun a₁ (g : α₂ → α₃ → α₄ → α₅ → α₆ → Sequential β) =>
+      ∀ a₂ a₃ a₄ a₅ a₆ env v env',
+        g a₂ a₃ a₄ a₅ a₆ env = .ok v env' → post a₁ a₂ a₃ a₄ a₅ a₆ env v env')
+    fun a₁ => admissible_returns5 (post a₁)
+
+set_option synthInstance.maxSize 2048 in
+theorem admissible_returns7
+    (post : α₁ → α₂ → α₃ → α₄ → α₅ → α₆ → α₇ → Environment → β → Environment → Prop) :
+    admissible (fun f : α₁ → α₂ → α₃ → α₄ → α₅ → α₆ → α₇ → Sequential β =>
+      ∀ a₁ a₂ a₃ a₄ a₅ a₆ a₇ env v env',
+        f a₁ a₂ a₃ a₄ a₅ a₆ a₇ env = .ok v env' → post a₁ a₂ a₃ a₄ a₅ a₆ a₇ env v env') :=
+  admissible_pi_apply
+    (fun a₁ (g : α₂ → α₃ → α₄ → α₅ → α₆ → α₇ → Sequential β) =>
+      ∀ a₂ a₃ a₄ a₅ a₆ a₇ env v env',
+        g a₂ a₃ a₄ a₅ a₆ a₇ env = .ok v env' → post a₁ a₂ a₃ a₄ a₅ a₆ a₇ env v env')
+    fun a₁ => admissible_returns6 (post a₁)
+
+set_option synthInstance.maxSize 2048 in
+theorem admissible_returns8
+    (post : α₁ → α₂ → α₃ → α₄ → α₅ → α₆ → α₇ → α₈ → Environment → β → Environment → Prop) :
+    admissible (fun f : α₁ → α₂ → α₃ → α₄ → α₅ → α₆ → α₇ → α₈ → Sequential β =>
+      ∀ a₁ a₂ a₃ a₄ a₅ a₆ a₇ a₈ env v env',
+        f a₁ a₂ a₃ a₄ a₅ a₆ a₇ a₈ env = .ok v env' → post a₁ a₂ a₃ a₄ a₅ a₆ a₇ a₈ env v env') :=
+  admissible_pi_apply
+    (fun a₁ (g : α₂ → α₃ → α₄ → α₅ → α₆ → α₇ → α₈ → Sequential β) =>
+      ∀ a₂ a₃ a₄ a₅ a₆ a₇ a₈ env v env',
+        g a₂ a₃ a₄ a₅ a₆ a₇ a₈ env = .ok v env' → post a₁ a₂ a₃ a₄ a₅ a₆ a₇ a₈ env v env')
+    fun a₁ => admissible_returns7 (post a₁)
+
+@[partial_fixpoint_monotone] theorem monotone_tryWith [PartialOrder γ]
+    (computation : γ → Sequential α) (next : γ → α → Sequential β)
+    (handler : γ → Exception → Sequential β)
+    (computationMono : monotone computation) (nextMono : monotone next)
+    (handlerMono : monotone handler) :
+    monotone fun x => tryWith (computation x) (next x) (handler x) := by
+  intro x y below env
+  dsimp only [tryWith]
+  rcases rel_cases (computationMono x y below env) with bottom | same
+  · rw [bottom]; exact bot_rel _
+  · rw [← same]
+    cases computation x env with
+    | ok value env' => exact nextMono x y below value env'
+    | error exception env' =>
+      cases exception
+      case exhausted => exact PartialOrder.rel_refl
+      all_goals exact handlerMono x y below _ env'
+    | exhausted => exact PartialOrder.rel_refl
+
+@[partial_fixpoint_monotone] theorem monotone_guard [PartialOrder γ]
+    (computation : γ → Sequential Term) (body next : γ → Unit → Sequential α)
+    (computationMono : monotone computation) (bodyMono : monotone body)
+    (nextMono : monotone next) :
+    monotone fun x => guard (computation x) (body x) (next x) := by
+  apply monotone_tryWith _ _ _ computationMono
+  · intro x y below value
+    dsimp only
+    split
+    · exact bodyMono x y below ()
+    · exact nextMono x y below ()
+  · intro x y below _
+    exact nextMono x y below ()
+
+@[partial_fixpoint_monotone] theorem monotone_orElse [PartialOrder γ]
+    (left right : γ → Sequential Term) (badbool : Bool) (leftMono : monotone left)
+    (rightMono : monotone right) :
+    monotone fun x => orElse (left x) (right x) badbool := by
+  apply monotone_bind @Sequential _ _ leftMono
+  intro x y below value
+  dsimp only
+  split
+  · exact PartialOrder.rel_refl
+  · exact rightMono x y below
+  · exact PartialOrder.rel_refl
+
+@[partial_fixpoint_monotone] theorem monotone_andAlso [PartialOrder γ]
+    (left right : γ → Sequential Term) (badbool : Bool) (leftMono : monotone left)
+    (rightMono : monotone right) :
+    monotone fun x => andAlso (left x) (right x) badbool := by
+  apply monotone_bind @Sequential _ _ leftMono
+  intro x y below value
+  dsimp only
+  split
+  · exact rightMono x y below
+  · exact PartialOrder.rel_refl
+  · exact PartialOrder.rel_refl
+
+end Lynx.Sequential

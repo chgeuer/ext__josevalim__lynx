@@ -62,7 +62,7 @@ private def firstFun (args : Array Term) : Result :=
 
 private def rememberSelf (dispatcher : Dispatcher) : Result := do
   let pid ← «self/0» dispatcher
-  let _ ← «put/2» dispatcher (.atom "pid") pid
+  let (_ : Term) ← «put/2» dispatcher (.atom "pid") pid
   .ok pid
 
 private def rememberSelfFun (dispatcher : Dispatcher) (args : Array Term) : Result :=
@@ -537,10 +537,10 @@ theorem semantic_comparison_operators :
   repeat' first | apply And.intro | rfl
 
 theorem process_dictionary_empty :
-    Lynx.sequential («get/0» noFunctions) = .ok .nil ∧
-    Lynx.sequential («get/1» noFunctions (.atom "missing")) = .ok (.atom "undefined") ∧
-    Lynx.sequential («get_keys/0» noFunctions) = .ok .nil ∧
-    Lynx.sequential («erase/0» noFunctions) = .ok .nil := by
+    Lynx.sequential («get/0» noFunctions) = .ok Term.nil ∧
+    Lynx.sequential («get/1» noFunctions (.atom "missing")) = .ok (Term.atom "undefined") ∧
+    Lynx.sequential («get_keys/0» noFunctions) = .ok Term.nil ∧
+    Lynx.sequential («erase/0» noFunctions) = .ok Term.nil := by
   repeat' first | apply And.intro | rfl
 
 theorem process_dictionary_put_replace_erase :
@@ -557,8 +557,8 @@ theorem process_dictionary_put_replace_erase :
 
 theorem process_dictionary_numeric_types_are_distinct :
     Result.run (do
-      let _ ← «put/2» noFunctions (.integer 1) (.atom "integer")
-      let _ ← «put/2» noFunctions (.float floatOne) (.atom "float")
+      let (_ : Term) ← «put/2» noFunctions (.integer 1) (.atom "integer")
+      let (_ : Term) ← «put/2» noFunctions (.float floatOne) (.atom "float")
       let integer ← «get/1» noFunctions (.integer 1)
       let float ← «get/1» noFunctions (.float floatOne)
       Result.ok (Term.tuple #[integer, float])) {} =
@@ -569,13 +569,13 @@ theorem process_dictionary_numeric_types_are_distinct :
 theorem process_dictionary_queries :
     let env : Environment := {
       pdict := [(.atom "a", .integer 1), (.atom "b", .integer 1)] }
-    («get/0» noFunctions) env = (.ok (.cons (.tuple #[.atom "a", .integer 1])
-      (.cons (.tuple #[.atom "b", .integer 1]) .nil)), env) ∧
-    («get_keys/0» noFunctions) env = (.ok (.cons (.atom "a") (.cons (.atom "b") .nil)), env) ∧
+    («get/0» noFunctions) env = .ok (.cons (.tuple #[.atom "a", .integer 1])
+      (.cons (.tuple #[.atom "b", .integer 1]) .nil)) env ∧
+    («get_keys/0» noFunctions) env = .ok (.cons (.atom "a") (.cons (.atom "b") .nil)) env ∧
     «get_keys/1» noFunctions (.integer 1) env =
-      (.ok (.cons (.atom "a") (.cons (.atom "b") .nil)), env) ∧
-    («erase/0» noFunctions) env = (.ok (.cons (.tuple #[.atom "a", .integer 1])
-      (.cons (.tuple #[.atom "b", .integer 1]) .nil)), {}) := by
+      .ok (.cons (.atom "a") (.cons (.atom "b") .nil)) env ∧
+    («erase/0» noFunctions) env = .ok (.cons (.tuple #[.atom "a", .integer 1])
+      (.cons (.tuple #[.atom "b", .integer 1]) .nil)) {} := by
   repeat' first | apply And.intro | rfl
 
 section

@@ -2,6 +2,7 @@ module
 
 public import Lynx.Term.DataTypes
 public import Lynx.Term.Except
+public import Lynx.Term.Sequential
 public import Lynx.Term.Result
 public import Lynx.Term.Compare
 public import Lynx.Term.Maps
@@ -155,5 +156,10 @@ public theorem concurrent_of_advance (computation : Result α) (steps : Nat) {ou
     (pure : computation.IsPure) {value : α} :
     sequential computation = .ok value ↔ computation = .ok value := by
   cases computation <;> simp_all [Result.IsPure, sequential]
+
+@[simp] public theorem sequential_ofSequential (computation : Sequential α) :
+    sequential (Result.ofSequential computation) = (computation {}).toOutcome := by
+  simp only [sequential, Result.ofSequential_run]
+  cases computation {} <;> rfl
 
 end Lynx

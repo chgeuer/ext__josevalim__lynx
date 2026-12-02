@@ -186,6 +186,14 @@ private structure PatternExtraction where
   then matches the extracted value only. -/
   rest : Option (TSyntax `term) := none
 
+private inductive DecodeContext where
+  | pureExcept
+  | sequential
+  | concurrentResult
+deriving BEq
+
+private instance : Inhabited DecodeContext := ⟨.concurrentResult⟩
+
 private structure DecodeState where
   spans : Array Span := #[]
   diagnostics : Array ProofDiagnostic := #[]
@@ -200,9 +208,9 @@ private structure DecodeState where
   literals : Std.HashSet String := {}
   /-- Definitions of pooled literals, emitted before the command using them. -/
   pendingLiterals : Array (TSyntax `command) := #[]
-  /-- Whether the computation being decoded returns `Except`: it is pure, or pure
-  apart from calling function values. -/
-  pureContext : Bool := false
+  /-- The monad context of the computation being decoded: `Except`, `Sequential`,
+  or `Result`. -/
+  context : DecodeContext := .concurrentResult
   /-- The dispatcher available to the computation being decoded, which every
   computation that is not pure receives as its first parameter. -/
   dispatcher : Option (TSyntax `term) := none
@@ -213,24 +221,51 @@ private structure DecodeState where
 
 private abbrev DecodeM := ReaderT Lean.Environment (StateT DecodeState (Except String))
 
-/-- Pure computations return `Except`, and the others `Result`. -/
-private def contextual (pureName resultName : Name) : DecodeM Ident := do
-  return mkIdent (if (← get).pureContext then pureName else resultName)
+private def contextOfLevel (level : String) : DecodeContext :=
+  if level == "pure" || level == "apply" then .pureExcept
+  else if level == "sequential" then .sequential
+  else .concurrentResult
+
+/-- Pure computations return `Except`, sequential ones `Sequential`, and concurrent ones `Result`. -/
+private def contextual (pureName seqName resultName : Name) : DecodeM Ident := do
+  return mkIdent <| match (← get).context with
+    | .pureExcept => pureName
+    | .sequential => seqName
+    | .concurrentResult => resultName
 
 /-- The result type of the computation being decoded, for values of a type. -/
 private def resultTypeOf (value : TSyntax `term) : DecodeM (TSyntax `term) := do
-  if (← get).pureContext then
+  match (← get).context with
+  | .pureExcept =>
     let except := mkIdent ``Except
     let exception := mkIdent ``Lynx.Exception
     return Unhygienic.run `($except $exception $value)
-  let result := mkIdent ``Lynx.Result
-  return Unhygienic.run `($result $value)
+  | .sequential =>
+    let sequential := mkIdent ``Lynx.Sequential
+    return Unhygienic.run `($sequential $value)
+  | .concurrentResult =>
+    let result := mkIdent ``Lynx.Result
+    return Unhygienic.run `($result $value)
 
 /-- Embed a pure computation in the computation being decoded. -/
 private def embedPure (computation : TSyntax `term) : DecodeM (TSyntax `term) := do
-  if (← get).pureContext then return computation
-  let ofExcept := mkIdent ``Lynx.Result.ofExcept
-  return Unhygienic.run `($ofExcept $computation)
+  match (← get).context with
+  | .pureExcept => return computation
+  | .sequential =>
+    let ofExcept := mkIdent ``Lynx.Sequential.ofExcept
+    return Unhygienic.run `($ofExcept $computation)
+  | .concurrentResult =>
+    let ofExcept := mkIdent ``Lynx.Result.ofExcept
+    return Unhygienic.run `($ofExcept $computation)
+
+/-- Embed a sequential computation in the computation being decoded. -/
+private def embedSequential (computation : TSyntax `term) : DecodeM (TSyntax `term) := do
+  match (← get).context with
+  | .pureExcept => throw "computations returning Except cannot call sequential functions"
+  | .sequential => return computation
+  | .concurrentResult =>
+    let ofSequential := mkIdent ``Lynx.Result.ofSequential
+    return Unhygienic.run `($ofSequential $computation)
 
 private def purityRank : String → Nat
   | "pure" => 0
@@ -274,10 +309,10 @@ private def withPurity (level : String) (action : DecodeM α)
     (dispatcher : TSyntax `term := ⟨dispatcherId.raw⟩) : DecodeM α := do
   let previous := (← get)
   modify fun s => { s with
-    pureContext := returnsExcept level
+    context := contextOfLevel level
     dispatcher := if level == "pure" then none else some dispatcher }
   let result ← action
-  modify fun s => { s with pureContext := previous.pureContext, dispatcher := previous.dispatcher }
+  modify fun s => { s with context := previous.context, dispatcher := previous.dispatcher }
   return result
 
 /-- The dispatcher of the computation being decoded, which `use` requires. -/
@@ -1105,31 +1140,40 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
     let fn ← if kind == "local_call" then pure name else do
       let namespaceId ← identifier (← str j "module")
       pure (mkIdent (namespaceId.getId ++ name.getId))
-    -- Callees returning `Except` are embedded by other computations. Callees
-    -- that are not pure receive the caller's dispatcher first.
+    -- Callees returning `Except` are embedded by other computations, and
+    -- sequential callees by concurrent ones. Callees that are not pure receive
+    -- the caller's dispatcher first.
     let level ← if kind == "local_call" then
         let key := s!"{← str j "name"}/{args.size}"
         match (← get).purities[key]? with
         | some level => pure level
         | none => throw s!"unknown local function {key}"
       else level j "purity" "dispatches"
-    if (← get).pureContext && !returnsExcept level then
+    let ctx := (← get).context
+    if ctx == .pureExcept && !returnsExcept level then
       throw s!"computations returning Except cannot call {level} functions"
+    if ctx == .sequential && !returnsExcept level && level != "sequential" then
+      throw s!"sequential computations cannot call {level} functions"
     let args ← if level == "pure" then pure args
       else pure (#[← requireDispatcher s!"call {level} functions"] ++ args)
     let call := if args.isEmpty then ⟨fn.raw⟩ else Unhygienic.run `($fn $args*)
-    if returnsExcept level then embedPure call else pure call
+    if returnsExcept level then embedPure call
+    else if level == "sequential" then embedSequential call
+    else pure call
   | "fun_call" => do
     fields j ["kind", "function", "args", "span"]
     let fn ← term map info false (← field j "function")
     let args ← (← arr j "args").mapM (term map info false)
     let dispatcher ← requireDispatcher "call function values"
-    let apply := mkIdent (if (← get).pureContext then ``Lynx.Dispatcher.pure else ``Lynx.Dispatcher.call)
+    let apply := mkIdent <| match (← get).context with
+      | .pureExcept => ``Lynx.Dispatcher.pure
+      | .sequential => ``Lynx.Dispatcher.seq
+      | .concurrentResult => ``Lynx.Dispatcher.call
     pure (Unhygienic.run `($apply $dispatcher $fn #[$args,*]))
   | "gen_server" => do
     fields j ["kind", "module", "callbacks", "argument", "span"]
     let dispatcher ← requireDispatcher "start servers"
-    if (← get).pureContext then throw "computations returning Except cannot start servers"
+    if (← get).context != .concurrentResult then throw "non-concurrent computations cannot start servers"
     let module ← term map info false (← field j "module")
     let callbacks ← behaviourCallbacks map info `Lynx.Servers.GenServer.Callbacks
       (← arr j "callbacks") (term map info false)
@@ -1139,7 +1183,7 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
   | "servers_root" => do
     fields j ["kind", "servers", "roles", "moves", "instances", "publishes", "always", "span"]
     let dispatcher ← requireDispatcher "run servers"
-    if (← get).pureContext then throw "computations returning Except cannot run servers"
+    if (← get).context != .concurrentResult then throw "non-concurrent computations cannot run servers"
     let servers ← (← arr j "servers").mapM fun server => do
       fields server ["name", "module", "callbacks", "argument", "invariant"]
       let name ← term map info false (← field server "name")
@@ -1236,21 +1280,22 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
       | "exit" => pure (mkIdent ``Lynx.Exception.exit)
       | other => throw s!"unsupported exception class '{other}'"
     let reason ← term map info false (← field j "reason")
-    let error ← contextual ``Except.error ``Lynx.Result.error
+    let error ← contextual ``Except.error ``Lynx.Sequential.error ``Lynx.Result.error
     pure (Unhygienic.run `($error ($ctor $reason)))
   | "in" => do
     fields j ["kind", "value", "elements", "span"]
     let value ← term map info false (← field j "value")
     let elements ← (← arr j "elements").mapM (term map info false)
     let member := mkIdent ``Lynx.Term.isMember
-    let ok ← contextual ``Except.ok ``Lynx.Result.ok
+    let ok ← contextual ``Except.ok ``Lynx.Sequential.ok ``Lynx.Result.ok
     pure (Unhygienic.run `($ok ($member $value [$elements,*])))
   | "orelse" | "andalso" => do
     fields j ["kind", "left", "right", "badbool", "span"]
     let left ← term map info false (← field j "left")
     let right ← term map info false (← field j "right")
-    let combinator ← if kind == "orelse" then contextual ``Lynx.Except.orElse ``Lynx.Result.orElse
-      else contextual ``Lynx.Except.andAlso ``Lynx.Result.andAlso
+    let combinator ← if kind == "orelse" then
+        contextual ``Lynx.Except.orElse ``Lynx.Sequential.orElse ``Lynx.Result.orElse
+      else contextual ``Lynx.Except.andAlso ``Lynx.Sequential.andAlso ``Lynx.Result.andAlso
     -- Elixir's strict operators raise badbool instead of badarg.
     match (j.getObjValAs? Bool "badbool").toOption with
     | some true => pure (Unhygienic.run `($combinator $left $right true))
@@ -1262,7 +1307,7 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
     let zero := mkIdent ``Lynx.Term.Bitstring.zeroWidth
     -- The named check lets termination proofs use the nonzero width.
     let nonzero := mkIdent `lynxNonzero
-    let error ← contextual ``Except.error ``Lynx.Result.error
+    let error ← contextual ``Except.error ``Lynx.Sequential.error ``Lynx.Result.error
     pure (Unhygienic.run `(if $nonzero:ident : $zero $size = Bool.true then
       $error (Lynx.Exception.error (Lynx.Term.atom "badarg")) else $body))
   | "try" => do
@@ -1280,7 +1325,7 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
     let reasonVar := evars[1]!
     let exceptionClass := mkIdent ``Lynx.Exception.classTerm
     let reason := mkIdent ``Lynx.Exception.reason
-    let tryWith ← contextual ``Lynx.Except.tryWith ``Lynx.Result.tryWith
+    let tryWith ← contextual ``Lynx.Except.tryWith ``Lynx.Sequential.tryWith ``Lynx.Result.tryWith
     -- `have` keeps the class and reason out of the local context as `let`
     -- values, so `partial_fixpoint` can split handler matches on them.
     pure (Unhygienic.run `($tryWith $computation (fun $binder:term => $body)
@@ -1292,14 +1337,14 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
     fields j ["kind", "exception", "span"]
     let exception ← term map info false (← field j "exception")
     let stacktrace := mkIdent ``Lynx.Exception.stacktrace
-    let ok ← contextual ``Except.ok ``Lynx.Result.ok
+    let ok ← contextual ``Except.ok ``Lynx.Sequential.ok ``Lynx.Result.ok
     pure (Unhygienic.run `($ok ($stacktrace $exception)))
   | "reraise" => do
     fields j ["kind", "exception", "reason", "span"]
     let exception ← term map info false (← field j "exception")
     let reason ← term map info false (← field j "reason")
     let withReason := mkIdent ``Lynx.Exception.withReason
-    let error ← contextual ``Except.error ``Lynx.Result.error
+    let error ← contextual ``Except.error ``Lynx.Sequential.error ``Lynx.Result.error
     pure (Unhygienic.run `($error ($withReason $exception $reason)))
   | "raise_dynamic" => do
     fields j ["kind", "class", "reason", "exception", "span"]
@@ -1314,10 +1359,10 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
         | "exit" => some (mkIdent ``Lynx.Exception.exit)
         | _ => none
       if let some ctor := ctor? then
-        let error ← contextual ``Except.error ``Lynx.Result.error
+        let error ← contextual ``Except.error ``Lynx.Sequential.error ``Lynx.Result.error
         return withSpan info.info (Unhygienic.run `($error ($ctor $reason)))
-    let error ← contextual ``Except.error ``Lynx.Result.error
-    let ok ← contextual ``Except.ok ``Lynx.Result.ok
+    let error ← contextual ``Except.error ``Lynx.Sequential.error ``Lynx.Result.error
+    let ok ← contextual ``Except.ok ``Lynx.Sequential.ok ``Lynx.Result.ok
     let atom := mkIdent ``Lynx.Term.atom
     let errorClass := mkIdent ``Lynx.Exception.error
     let throwClass := mkIdent ``Lynx.Exception.throw
@@ -1369,7 +1414,7 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
       let (pat, maps) ← withExtractions (term map ci true (← field clause "pattern"))
       patterns := patterns.push pat
       lookups := lookups.push maps
-      guards := guards.push (← term map ci false (← field clause "guard"))
+      guards := guards.push (← withPurity "sequential" <| term map ci false (← field clause "guard"))
       bodies := bodies.push (← term map ci false (← field clause "body"))
     let sum := mkIdent ``Sum
     let inl := mkIdent ``Sum.inl
@@ -1380,7 +1425,7 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
       bindingType := Unhygienic.run `($sum $t $bindingType)
     let mut select : TSyntax `term := Unhygienic.run `($noneId)
     let mut alternatives : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
-    let toExcept := mkIdent ``Lynx.Result.toExceptRead
+    let toExcept := mkIdent ``Lynx.Sequential.toExceptRead
     let env := mkIdent `_lynxReceiveEnv
     let envType : TSyntax `term := ⟨(mkIdent ``Lynx.Environment).raw⟩
     let purity : TSyntax `term := ⟨← Parser.runParserCategory (← read) `term
@@ -1435,7 +1480,7 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
     let exhausted : TSyntax `term := Unhygienic.run
       `($(mkIdent ``Lynx.Exception.exhaustedBy) $(Syntax.mkStrLit depthReason))
     pure (Unhygienic.run `(match $outer:term with
-      | $dispatcherMk _ _ _ ($someId $dispatcherId:ident) _ => $computation
+      | $dispatcherMk _ _ _ _ ($someId $dispatcherId:ident) _ => $computation
       | _ => $error $exhausted))
   | "match" => do
     fields j ["kind", "expressions", "cases", "span"]
@@ -1480,7 +1525,7 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
       let tuple := mkIdent ``Lynx.Term.tuple
       let value ← if unmatched.size == 1 then pure unmatched[0]!
         else pure (Unhygienic.run `($tuple #[$unmatched,*]))
-      let error ← contextual ``Except.error ``Lynx.Result.error
+      let error ← contextual ``Except.error ``Lynx.Sequential.error ``Lynx.Result.error
       let exception := mkIdent ``Lynx.Exception.error
       let atom := mkIdent ``Lynx.Term.atom
       let body := Unhygienic.run `($error ($exception ($tuple #[$atom "case_clause", $value])))
@@ -1494,8 +1539,8 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
       else Unhygienic.run `(_)
     if nests.contains true then
       let fallback := mkIdent `lynxMatchNext
-      let guardCall ← contextual ``Lynx.Except.guard ``Lynx.Result.guard
-      let error ← contextual ``Except.error ``Lynx.Result.error
+      let guardCall ← contextual ``Lynx.Except.guard ``Lynx.Sequential.guard ``Lynx.Result.guard
+      let error ← contextual ``Except.error ``Lynx.Sequential.error ``Lynx.Result.error
       let mut result := Unhygienic.run `($error
         (Lynx.Exception.error (Lynx.Term.atom "function_clause")))
       let mut stop := cases.size
@@ -1540,7 +1585,7 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
           result ← unguardedMatch clauses cases exprs wildcards start stop result
           stop := start
       return withSpan info.info result
-    let error ← contextual ``Except.error ``Lynx.Result.error
+    let error ← contextual ``Except.error ``Lynx.Sequential.error ``Lynx.Result.error
     let fallback := Unhygienic.run `($error
       (Lynx.Exception.error (Lynx.Term.atom "function_clause")))
     unguardedMatch clauses cases exprs wildcards 0 cases.size fallback
@@ -1656,7 +1701,10 @@ private def tableEntry (map : FileMap) (info : Span) (entry : Json)
   let level ← level entry "purity" "dispatches"
   let body ← withPurity level (dispatcher := dispatcher) <|
     term map entryInfo false (← field entry "body")
-  let error := mkIdent (if returnsExcept level then ``Except.error else ``Lynx.Result.error)
+  let error := mkIdent <| match contextOfLevel level with
+    | .pureExcept => ``Except.error
+    | .sequential => ``Lynx.Sequential.error
+    | .concurrentResult => ``Lynx.Result.error
   let exceptionError := mkIdent ``Lynx.Exception.error
   let atom := mkIdent ``Lynx.Term.atom
   let capturesId := mkIdent `captures
@@ -1706,6 +1754,7 @@ private partial def command (map : FileMap) (j : Json) (parent : Span := {}) :
         let ctor := mkIdent (match entry.level with
           | "pure" => ``Lynx.Term.FunEntry.pure
           | "apply" => ``Lynx.Term.FunEntry.apply
+          | "sequential" => ``Lynx.Term.FunEntry.sequential
           | _ => ``Lynx.Term.FunEntry.effectful)
         let module := Syntax.mkStrLit entry.module
         let name := Syntax.mkStrLit entry.name
@@ -1795,6 +1844,7 @@ private partial def command (map : FileMap) (j : Json) (parent : Span := {}) :
     | .error _ => pure ()
     let ok := mkIdent ``Lynx.Outcome.ok
     let run := mkIdent ``Lynx.sequential
+    let ofSequential := mkIdent ``Lynx.Result.ofSequential
     let everyRun := mkIdent ``Lynx.concurrent
     let someRun := mkIdent ``Lynx.reachable
     let trueTerm := mkIdent ``Lynx.Term.true
@@ -1817,7 +1867,7 @@ private partial def command (map : FileMap) (j : Json) (parent : Span := {}) :
     let direct (computation : TSyntax `term) : TSyntax `term :=
       Unhygienic.run `($computation = $exceptOk $trueTerm)
     let runs (computation : TSyntax `term) : TSyntax `term :=
-      Unhygienic.run `($run $computation = $ok $trueTerm)
+      Unhygienic.run `($run ($ofSequential $computation) = $ok $trueTerm)
     let everyRunEnds (computation : TSyntax `term) : TSyntax `term :=
       Unhygienic.run `($everyRun $computation ($ok $trueTerm))
     -- A precondition is assumed directly only when it makes no runtime requests:
@@ -1856,9 +1906,12 @@ private partial def command (map : FileMap) (j : Json) (parent : Span := {}) :
           -- when it may apply a function value of the program that needs a
           -- process, and then holds when it returns `true` at once.
           let invariantDepth := fresh "invariantDepth"
-          let holds := mkIdent (if returnsExcept level then ``Except.ok else ``Lynx.Result.ok)
-          pure (Unhygienic.run `(fun $state:ident => ∃ $invariantDepth:ident : $natType,
-            $apply $callee $table $invariantDepth $args* $state = $holds $trueTerm))
+          let call := Unhygienic.run `($apply $callee $table $invariantDepth $args* $state)
+          let check := match contextOfLevel level with
+            | .pureExcept => Unhygienic.run `($call = $(mkIdent ``Except.ok) $trueTerm)
+            | .sequential => Unhygienic.run `($run ($ofSequential $call) = $ok $trueTerm)
+            | .concurrentResult => Unhygienic.run `($call = $(mkIdent ``Lynx.Result.ok) $trueTerm)
+          pure (Unhygienic.run `(fun $state:ident => ∃ $invariantDepth:ident : $natType, $check))
         let server := functionName (← str unbounded "server") (arity + 2)
         let invariably := mkIdent `Lynx.Servers.invariably
         pure (Unhygienic.run `(∀ $depth:ident : $natType, ∀ $moves:ident $instances:ident : $termType,
@@ -1884,8 +1937,10 @@ private partial def command (map : FileMap) (j : Json) (parent : Span := {}) :
           -- returns `Result` only when it may apply a function value of the program
           -- that does. Such a check holds when it returns `true` at once, as an
           -- `always` property does (`Lynx.Servers.verdict`).
-          let call : TSyntax `term := if returnsExcept level then call
-            else Unhygienic.run `(Except.ok ($(mkIdent `Lynx.Servers.verdict) $call))
+          let call : TSyntax `term := match contextOfLevel level with
+            | .pureExcept => call
+            | .sequential => Unhygienic.run `(Except.ok ($(mkIdent `Lynx.Servers.verdict) ($ofSequential $call)))
+            | .concurrentResult => Unhygienic.run `(Except.ok ($(mkIdent `Lynx.Servers.verdict) $call))
           pure (Unhygienic.run `(fun $states:ident => $call))
         let instances := Syntax.mkNumLit (toString (← (← field accept "instances").getNat?))
         let publishes := mkIdent (if ← (← field accept "publishes").getBool? then ``true else ``false)
@@ -1931,11 +1986,14 @@ private partial def command (map : FileMap) (j : Json) (parent : Span := {}) :
       if level == "pure" then throw "only functions that receive a dispatcher can be bounded by the depth"
       let dispatcherMk := mkIdent ``Lynx.Dispatcher.mk
       let someId := mkIdent ``Option.some
-      let error := mkIdent (if returnsExcept level then ``Except.error else ``Lynx.Result.error)
+      let error := mkIdent <| match contextOfLevel level with
+        | .pureExcept => ``Except.error
+        | .sequential => ``Lynx.Sequential.error
+        | .concurrentResult => ``Lynx.Result.error
       let exhausted : TSyntax `term := Unhygienic.run
         `($(mkIdent ``Lynx.Exception.exhaustedBy) $(Syntax.mkStrLit depthReason))
       pure (Unhygienic.run `(match $dispatcherId:ident with
-        | $dispatcherMk _ _ _ ($someId $dispatcherId:ident) _ => $body
+        | $dispatcherMk _ _ _ _ ($someId $dispatcherId:ident) _ => $body
         | _ => $error $exhausted))
     let declaration := Unhygienic.run `(def $name $binders:bracketedBinder* : $resultType := $body)
     -- A simple definition has a declValSimple containing :=, body, suffix, and where.
@@ -2084,9 +2142,12 @@ private def declarationCommands (map : FileMap) (j : Json) : DecodeM (Array (TSy
   let ofTable := mkIdent ``Lynx.Dispatcher.ofTable
   let find := mkIdent ``Lynx.Dispatcher.find
   let pureCall := mkIdent ``Lynx.Dispatcher.pure
+  let seqCall := mkIdent ``Lynx.Dispatcher.seq
   let effectfulCall := mkIdent ``Lynx.Dispatcher.call
-  let function := mkIdent ``Lynx.Term.function
   let ofExcept := mkIdent ``Lynx.Result.ofExcept
+  let seqOfExcept := mkIdent ``Lynx.Sequential.ofExcept
+  let ofSequential := mkIdent ``Lynx.Result.ofSequential
+  let function := mkIdent ``Lynx.Term.function
   let depth := mkIdent `depth
   -- Implicit arguments are named, so the lookup proofs elaborate against them.
   let tableArg := mkIdent `table
@@ -2129,6 +2190,7 @@ private def declarationCommands (map : FileMap) (j : Json) : DecodeM (Array (TSy
     let ctor := mkIdent (match level with
       | "pure" => ``Lynx.Term.FunEntry.pure
       | "apply" => ``Lynx.Term.FunEntry.apply
+      | "sequential" => ``Lynx.Term.FunEntry.sequential
       | _ => ``Lynx.Term.FunEntry.effectful)
     let adapter := (← tableEntry map info entries[index]!).adapter
     result := result.push (withSpan info.info (Unhygienic.run `(private theorem $lookup :
@@ -2149,12 +2211,20 @@ private def declarationCommands (map : FileMap) (j : Json) : DecodeM (Array (TSy
     match level with
     | "pure" =>
       result := result.push (lemma "pure" pureCall body ``Lynx.Dispatcher.pure_pure)
+      result := result.push (lemma "seq" seqCall (Unhygienic.run `($seqOfExcept $body))
+        ``Lynx.Dispatcher.seq_pure)
       result := result.push (lemma "call" effectfulCall (Unhygienic.run `($ofExcept $body))
         ``Lynx.Dispatcher.call_pure)
     | "apply" =>
       result := result.push (lemma "pure" pureCall body ``Lynx.Dispatcher.pure_apply)
+      result := result.push (lemma "seq" seqCall (Unhygienic.run `($seqOfExcept $body))
+        ``Lynx.Dispatcher.seq_apply)
       result := result.push (lemma "call" effectfulCall (Unhygienic.run `($ofExcept $body))
         ``Lynx.Dispatcher.call_apply)
+    | "sequential" =>
+      result := result.push (lemma "seq" seqCall body ``Lynx.Dispatcher.seq_sequential)
+      result := result.push (lemma "call" effectfulCall (Unhygienic.run `($ofSequential $body))
+        ``Lynx.Dispatcher.call_sequential)
     | _ =>
       result := result.push (lemma "call" effectfulCall body ``Lynx.Dispatcher.call_effectful)
   return result
@@ -2229,6 +2299,16 @@ private partial def declarationNames (stx : Syntax) : Array Name :=
 /-- Reveal the outer computation constructor and terminal payloads without
 running process effects or traversing their continuations. -/
 private def normalizeComputation (computation : Expr) : MetaM Expr := do
+  if computation.isAppOfArity ``Lynx.Result.ofSequential 2 then
+    let args := computation.getAppArgs
+    let defaultEnv := mkApp2 (mkConst ``Inhabited.default [0])
+      (mkConst ``Lynx.Environment) (mkConst ``Lynx.instInhabitedEnvironment)
+    let out ← Meta.withTransparency .all <| Meta.whnf (mkApp args[1]! defaultEnv)
+    if out.isAppOfArity ``Lynx.SeqOut.ok 3 || out.isAppOfArity ``Lynx.SeqOut.error 3 then
+      let outArgs := out.getAppArgs
+      let payload ← Meta.withTransparency .all <| Meta.whnf outArgs[1]!
+      return mkAppN out.getAppFn (outArgs.set! 1 payload)
+    return out
   let computation ← Meta.withTransparency .all <| Meta.whnf computation
   if computation.isAppOfArity ``Lynx.Result.ok 2 ||
       computation.isAppOfArity ``Lynx.Result.error 2 then

@@ -142,7 +142,7 @@ theorem trapped_exit_is_a_message :
 process dictionary it filled before its linked child raised. -/
 theorem killed_root_keeps_environment :
     let run := (do
-      let _ ← «put/2» dispatcher (.atom "key") (.integer 1)
+      let (_ : Term) ← «put/2» dispatcher (.atom "key") (.integer 1)
       let _ ← «spawn_link/1» dispatcher raises
       receiveAny : Result).run {} []
     run.1 = .error (.exit (.tuple #[.atom "boom", .nil])) ∧

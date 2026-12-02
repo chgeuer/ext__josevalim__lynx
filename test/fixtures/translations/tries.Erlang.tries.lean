@@ -77,8 +77,9 @@ def «reraised/1» (_0 : Lynx.Term) : Except Lynx.Exception Lynx.Term :=
       | Lynx.Term.atom "error", vR, _6 => Except.error (Lynx.Exception.error vR)
       | _7, _8, _9 => Except.error (Lynx.Exception.withReason _9 _8))
 
-def «after_effect/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.Result Lynx.Term :=
-  Lynx.Result.tryWith (Lynx.Result.ofExcept (Erlang.erlang.«+/2» _0 (Lynx.Term.integer 1)))
+def «after_effect/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) :
+    Lynx.Sequential Lynx.Term :=
+  Lynx.Sequential.tryWith (Lynx.Sequential.ofExcept (Erlang.erlang.«+/2» _0 (Lynx.Term.integer 1)))
     (fun _2 => do
       let _ ← Erlang.erlang.«put/2» lynxDispatch (Lynx.Term.atom "key") (Lynx.Term.atom "done")
       pure _2)
@@ -87,7 +88,7 @@ def «after_effect/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) : Lynx.
       have _4 := Lynx.Exception.reason _3
       do
       let _ ← Erlang.erlang.«put/2» lynxDispatch (Lynx.Term.atom "key") (Lynx.Term.atom "done")
-      Lynx.Result.error (Lynx.Exception.withReason _3 _4))
+      Lynx.Sequential.error (Lynx.Exception.withReason _3 _4))
 
 def «after_raises/1» (_0 : Lynx.Term) : Except Lynx.Exception Lynx.Term :=
   Lynx.Except.tryWith (Erlang.erlang.«+/2» _0 (Lynx.Term.integer 1))
@@ -118,11 +119,11 @@ def «dynamic/1» (lynxDispatch : Lynx.Dispatcher) (_0 : Lynx.Term) :
       have _4 := Lynx.Exception.reason _3
       pure (Lynx.Term.tuple #[_5, _4]))
 
-def «effectful/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Result Lynx.Term :=
-  Lynx.Result.tryWith
+def «effectful/0» (lynxDispatch : Lynx.Dispatcher) : Lynx.Sequential Lynx.Term :=
+  Lynx.Sequential.tryWith
     (do
       let _ ← Erlang.erlang.«put/2» lynxDispatch (Lynx.Term.atom "key") (Lynx.Term.atom "protected")
-      Lynx.Result.error (Lynx.Exception.throw (Lynx.Term.atom "failure")))
+      Lynx.Sequential.error (Lynx.Exception.throw (Lynx.Term.atom "failure")))
     (fun _0 => pure _0)
     (fun _1 =>
       have _3 := Lynx.Exception.classTerm _1

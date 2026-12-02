@@ -49,6 +49,18 @@ theorem «higher_order:-map_returns_list_requires/2-fun-0-/1».pure (depth : Nat
     (arguments := #[varg1]) «higher_order:-map_returns_list_requires/2-fun-0-/1».entry (by rfl)
 
 @[simp]
+theorem «higher_order:-map_returns_list_requires/2-fun-0-/1».seq (depth : Nat) {external : Bool}
+    (varg1 : Lynx.Term) :
+    Lynx.Dispatcher.seq (Lynx.Dispatcher.ofTable fun_table depth)
+        (Lynx.Term.function external "higher_order" "-map_returns_list_requires/2-fun-0-" 1 #[])
+        #[varg1] =
+      Lynx.Sequential.ofExcept
+        (Erlang.higher_order.«-map_returns_list_requires/2-fun-0-/1» varg1) :=
+  Lynx.Dispatcher.seq_pure (table := fun_table) (external := external) (depth := depth) (module :=
+    "higher_order") (name := "-map_returns_list_requires/2-fun-0-") (arity := 1) (captures := #[])
+    (arguments := #[varg1]) «higher_order:-map_returns_list_requires/2-fun-0-/1».entry (by rfl)
+
+@[simp]
 theorem «higher_order:-map_returns_list_requires/2-fun-0-/1».call (depth : Nat) {external : Bool}
     (varg1 : Lynx.Term) :
     Lynx.Dispatcher.call (Lynx.Dispatcher.ofTable fun_table depth)
@@ -76,6 +88,18 @@ theorem «higher_order:-map_returns_list_requires/2-fun-1-/1».pure (depth : Nat
         #[varg1] =
       Erlang.higher_order.«-map_returns_list_requires/2-fun-1-/1» varg1 :=
   Lynx.Dispatcher.pure_pure (table := fun_table) (external := external) (depth := depth) (module :=
+    "higher_order") (name := "-map_returns_list_requires/2-fun-1-") (arity := 1) (captures := #[])
+    (arguments := #[varg1]) «higher_order:-map_returns_list_requires/2-fun-1-/1».entry (by rfl)
+
+@[simp]
+theorem «higher_order:-map_returns_list_requires/2-fun-1-/1».seq (depth : Nat) {external : Bool}
+    (varg1 : Lynx.Term) :
+    Lynx.Dispatcher.seq (Lynx.Dispatcher.ofTable fun_table depth)
+        (Lynx.Term.function external "higher_order" "-map_returns_list_requires/2-fun-1-" 1 #[])
+        #[varg1] =
+      Lynx.Sequential.ofExcept
+        (Erlang.higher_order.«-map_returns_list_requires/2-fun-1-/1» varg1) :=
+  Lynx.Dispatcher.seq_pure (table := fun_table) (external := external) (depth := depth) (module :=
     "higher_order") (name := "-map_returns_list_requires/2-fun-1-") (arity := 1) (captures := #[])
     (arguments := #[varg1]) «higher_order:-map_returns_list_requires/2-fun-1-/1».entry (by rfl)
 

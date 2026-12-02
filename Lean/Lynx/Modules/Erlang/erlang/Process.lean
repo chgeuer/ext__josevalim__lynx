@@ -93,28 +93,22 @@ open Lynx
 /-- Allocate a reference unique within this runtime: the process's PID extended
 with its own allocation count. Allocation preserves process state and does not
 introduce a scheduler boundary. -/
-@[expose] def «make_ref/0» (_ : Dispatcher) : Result := do
+@[expose] def «make_ref/0» (_ : Dispatcher) : Sequential := do
   let env ← get
   let id := env.refCounter + 1
   set { env with refCounter := id }
-  .ok (.reference (env.currentPid ++ [id]))
+  pure (.reference (env.currentPid ++ [id]))
 
 @[simp] theorem make_ref_apply (dispatcher : Dispatcher) (env : Environment) :
     «make_ref/0» dispatcher env =
-      (.ok (.reference (env.currentPid ++ [env.refCounter + 1])), { env with refCounter := env.refCounter + 1 }) := by
-  change (Result.get fun initial => Result.set
-    { initial with refCounter := initial.refCounter + 1 }
-    (.ok (Term.reference (initial.currentPid ++ [initial.refCounter + 1])))) env = _
-  simp
+      .ok (.reference (env.currentPid ++ [env.refCounter + 1]))
+        { env with refCounter := env.refCounter + 1 } := rfl
 
-@[simp] theorem make_ref_bind_apply (dispatcher : Dispatcher) (next : Term → Result α)
+@[simp] theorem make_ref_bind_apply (dispatcher : Dispatcher) (next : Term → Sequential α)
     (env : Environment) :
     («make_ref/0» dispatcher >>= next) env =
-      next (.reference (env.currentPid ++ [env.refCounter + 1])) { env with refCounter := env.refCounter + 1 } := by
-  change (Result.get fun initial => Result.set
-    { initial with refCounter := initial.refCounter + 1 }
-    (next (.reference (initial.currentPid ++ [initial.refCounter + 1])))) env = _
-  simp
+      next (.reference (env.currentPid ++ [env.refCounter + 1]))
+        { env with refCounter := env.refCounter + 1 } := rfl
 
 /-- Spawn a zero-arity function value. Its body executes in the child's process,
 which reports calling a function value the table does not contain. -/
@@ -124,15 +118,12 @@ which reports calling a function value the table does not contain. -/
   | _ => .error (.error (.atom "badarg"))
 
 /-- Return the PID of the process running the current computation. -/
-@[expose] def «self/0» (_ : Dispatcher) : Result := do
+@[expose] def «self/0» (_ : Dispatcher) : Sequential := do
   let env ← get
-  .ok (.pid env.currentPid)
+  pure (.pid env.currentPid)
 
 @[simp] theorem self_readOnly (dispatcher : Dispatcher) :
-    Result.IsReadOnly («self/0» dispatcher) := by
-  change ∀ env : Environment, Result.IsReadOnly (.ok (Term.pid env.currentPid))
-  intro env
-  trivial
+    Sequential.IsReadOnly («self/0» dispatcher) := fun _ => rfl
 
 /-- Send to a local PID or an alias and return the message. A nonexistent or
 terminated PID, or an inactive alias, silently discards the message. Registered
@@ -295,48 +286,48 @@ registered names, so it is `[]` for live processes. Other items do not return. -
   | _, _ => .error (.error (.atom "badarg"))
 
 /-- Return all process-dictionary bindings. Their order is unspecified by Erlang.erlang. -/
-@[expose] def «get/0» (_ : Dispatcher) : Result := do
+@[expose] def «get/0» (_ : Dispatcher) : Sequential := do
   let env ← get
-  .ok ((env.pdict.map fun (key, value) => Term.tuple #[key, value]).foldr Term.cons Term.nil)
+  pure ((env.pdict.map fun (key, value) => Term.tuple #[key, value]).foldr Term.cons Term.nil)
 
 /-- Return the value stored under `key`, or `undefined`. -/
-@[expose] def «get/1» (_ : Dispatcher) (key : Term) : Result := do
+@[expose] def «get/1» (_ : Dispatcher) (key : Term) : Sequential := do
   let env ← get
-  .ok ((env.pdict.findSome? fun (stored, value) =>
+  pure ((env.pdict.findSome? fun (stored, value) =>
     if Term.equalExact (Term.fuel key stored) key stored then some value else none).getD (.atom "undefined"))
 
 /-- Return all process-dictionary keys. Their order is unspecified by Erlang.erlang. -/
-@[expose] def «get_keys/0» (_ : Dispatcher) : Result := do
+@[expose] def «get_keys/0» (_ : Dispatcher) : Sequential := do
   let env ← get
-  .ok ((env.pdict.map Prod.fst).foldr Term.cons Term.nil)
+  pure ((env.pdict.map Prod.fst).foldr Term.cons Term.nil)
 
 /-- Return all keys associated with a semantically equal value. -/
-@[expose] def «get_keys/1» (_ : Dispatcher) (value : Term) : Result := do
+@[expose] def «get_keys/1» (_ : Dispatcher) (value : Term) : Sequential := do
   let env ← get
-  .ok ((env.pdict.filterMap fun entry =>
+  pure ((env.pdict.filterMap fun entry =>
     if Term.equalExact (Term.fuel value entry.2) value entry.2 then some entry.1 else none).foldr Term.cons Term.nil)
 
 /-- Store a binding and return its previous value, or `undefined`. -/
-@[expose] def «put/2» (_ : Dispatcher) (key value : Term) : Result := do
+@[expose] def «put/2» (_ : Dispatcher) (key value : Term) : Sequential := do
   let env ← get
   let previous := (env.pdict.findSome? fun (stored, value) =>
     if Term.equalExact (Term.fuel key stored) key stored then some value else none).getD (.atom "undefined")
   set { env with pdict := (key, value) :: env.pdict.filter fun entry =>
     !Term.equalExact (Term.fuel key entry.1) key entry.1 }
-  .ok previous
+  pure previous
 
 /-- Return all process-dictionary bindings and clear the dictionary. -/
-@[expose] def «erase/0» (_ : Dispatcher) : Result := do
+@[expose] def «erase/0» (_ : Dispatcher) : Sequential := do
   let env ← get
   set { env with pdict := [] }
-  .ok ((env.pdict.map fun (key, value) => Term.tuple #[key, value]).foldr Term.cons Term.nil)
+  pure ((env.pdict.map fun (key, value) => Term.tuple #[key, value]).foldr Term.cons Term.nil)
 
 /-- Delete `key` and return its previous value. -/
-@[expose] def «erase/1» (_ : Dispatcher) (key : Term) : Result := do
+@[expose] def «erase/1» (_ : Dispatcher) (key : Term) : Sequential := do
   let env ← get
   let previous := (env.pdict.findSome? fun (stored, value) =>
     if Term.equalExact (Term.fuel key stored) key stored then some value else none).getD (.atom "undefined")
   set { env with pdict := env.pdict.filter fun entry => !Term.equalExact (Term.fuel key entry.1) key entry.1 }
-  .ok previous
+  pure previous
 
 end Erlang.erlang
