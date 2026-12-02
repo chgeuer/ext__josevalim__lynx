@@ -368,6 +368,103 @@ defmodule LynxTest do
       assert [%{status: :ok, diagnostics: []}, %{status: :ok, diagnostics: []}] =
                Lynx.verify(binary, laws, cache: false)
     end
+
+    @tag :tmp_dir
+    test "verifies large literal integer matches with guarded partial_fixpoint recursion under default heartbeats",
+         %{tmp_dir: tmp_dir} do
+      [{module, binary}] =
+        Code.compile_string("""
+        defmodule LynxTest.LargeLiteralMatch do
+          @compile :debug_info
+
+          for n <- 0..69 do
+            def step(unquote(n)), do: unquote(n * 2)
+          end
+
+          def step(n) when is_integer(n) and n > 69, do: step(n - 1) + 2
+          def step(_), do: :error
+
+          for n <- 0..19 do
+            def flat(unquote(n)), do: unquote(n + 10)
+          end
+
+          def early_hit, do: step(3) == 6
+          def late_hit, do: step(65) == 130
+          def recursive_hit, do: step(72) == 144
+          def rejected_hit, do: step(-1) == :error
+          def flat_hits, do: flat(1) == 11 and flat(19) == 29
+        end
+        """)
+
+      laws = [
+        %{
+          name: {:early_hit_law, []},
+          ensures: :early_hit,
+          proof: ~LEAN"""
+          simp only [«early_hit/0»]
+          rw [«step/1».eq_def]
+          rfl
+          """
+        },
+        %{
+          name: {:late_hit_law, []},
+          ensures: :late_hit,
+          proof: ~LEAN"""
+          simp only [«late_hit/0»]
+          rw [«step/1».eq_def]
+          rfl
+          """
+        },
+        %{
+          name: {:recursive_hit_law, []},
+          ensures: :recursive_hit,
+          proof: ~LEAN"""
+          have h69 : «step/1» (.integer 69) = .ok (.integer 138) := by
+            rw [«step/1».eq_def]; rfl
+          have h70 : «step/1» (.integer 70) = .ok (.integer 140) := by
+            rw [«step/1».eq_def]; simp [h69]; rfl
+          have h71 : «step/1» (.integer 71) = .ok (.integer 142) := by
+            rw [«step/1».eq_def]; simp [h70]; rfl
+          have h72 : «step/1» (.integer 72) = .ok (.integer 144) := by
+            rw [«step/1».eq_def]; simp [h71]; rfl
+          simp [«recursive_hit/0», h72]
+          """
+        },
+        %{
+          name: {:rejected_hit_law, []},
+          ensures: :rejected_hit,
+          proof: ~LEAN"""
+          simp only [«rejected_hit/0»]
+          rw [«step/1».eq_def]
+          rfl
+          """
+        },
+        %{
+          name: {:flat_hits_law, []},
+          ensures: :flat_hits,
+          proof: "rfl"
+        }
+      ]
+
+      suffix = ~LEAN"partial_fixpoint"
+
+      assert [
+               %{status: :ok, diagnostics: []},
+               %{status: :ok, diagnostics: []}
+             ] =
+               Lynx.verify(binary, laws,
+                 termination_suffixes: %{{module, :step, 1} => suffix},
+                 debug_dir: tmp_dir,
+                 debug: :lean,
+                 cache: false
+               )
+
+      source =
+        File.read!(Path.join([tmp_dir | String.split(Atom.to_string(module), ".")]) <> ".lean")
+
+      assert source =~ "partial_fixpoint"
+      assert source =~ "| _0 =>\n"
+    end
   end
 
   describe "~LEAN" do

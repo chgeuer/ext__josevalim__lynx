@@ -734,6 +734,42 @@ private def refineGuardClause (c : Json) (expressions : Array Json) (receiveClau
   return if receiveClause then c.setObjVal! "pattern" patterns[0]!
     else c.setObjVal! "patterns" (toJson patterns)
 
+private def maxMatchChunk : Nat := 8
+
+private def hasCatchAll (clauses : Array Json) : Except String Bool :=
+  clauses.anyM fun c => do
+    if (field c "guard").isOk then return false
+    (← arr c "patterns").allM fun p => do
+      pure ((← str p "kind") ∈ ["var", "wildcard"])
+
+private def chunkedMatch (exprs wildcards : Array (TSyntax `term))
+    (alts : Array (TSyntax ``Lean.Parser.Term.matchAlt)) : TSyntax `term := Id.run do
+  if alts.size ≤ maxMatchChunk then
+    return Unhygienic.run `(match $[$exprs:term],* with $alts:matchAlt*)
+  let mut cursor := alts.size - maxMatchChunk
+  let last := alts.extract cursor alts.size
+  let mut result := Unhygienic.run `(match $[$exprs:term],* with $last:matchAlt*)
+  let step := maxMatchChunk - 1
+  while cursor > 0 do
+    let chunkStart := if cursor > step then cursor - step else 0
+    let chunk := (alts.extract chunkStart cursor).push
+      (Unhygienic.run `(Lean.Parser.Term.matchAltExpr| | $wildcards,* => $result))
+    result := Unhygienic.run `(match $[$exprs:term],* with $chunk:matchAlt*)
+    cursor := chunkStart
+  return result
+
+private def unguardedMatch (clauses : Array Json)
+    (cases : Array (TSyntax ``Lean.Parser.Term.matchAlt))
+    (exprs wildcards : Array (TSyntax `term))
+    (start stop : Nat) (fallback : TSyntax `term) : Except String (TSyntax `term) := do
+  let mut group := cases.extract start stop
+  let lastStart := if stop - start > maxMatchChunk then stop - maxMatchChunk else start
+  let catchAll ← hasCatchAll (clauses.extract lastStart (min stop clauses.size))
+  unless catchAll || stop > clauses.size do
+    group := group.push (Unhygienic.run `(Lean.Parser.Term.matchAltExpr|
+      | $wildcards,* => $fallback))
+  return chunkedMatch exprs wildcards group
+
 private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
     (j : Json) : DecodeM (TSyntax `term) := do
   -- Named literals are pooled: defined once per module, before the command
@@ -1436,10 +1472,7 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
     if cases.isEmpty then throw "match requires at least one case"
     -- Core can omit the fallback when it knows an operation returns a Boolean.
     -- Term's type includes other values, so Lean still needs an exhaustive match.
-    let catchAll ← clauses.anyM fun c => do
-      if (field c "guard").isOk then return false
-      (← arr c "patterns").allM fun p => do
-        pure ((← str p "kind") ∈ ["var", "wildcard"])
+    let catchAll ← hasCatchAll clauses
     unless catchAll do
       -- Source variables always start with `v` or `_`, keeping these binders distinct.
       let unmatched : Array (TSyntax `term) := exprs.mapIdx fun i _ =>
@@ -1504,17 +1537,13 @@ private partial def term (map : FileMap) (parent : Span) (pattern : Bool)
           let mut start := i
           while start > 0 && !(nests[start - 1]?.getD false) do
             start := start - 1
-          let mut group := cases.extract start stop
-          let catchAll ← (clauses.extract start (min stop clauses.size)).anyM fun c => do
-            (← arr c "patterns").allM fun p => do
-              pure ((← str p "kind") ∈ ["var", "wildcard"])
-          unless catchAll || stop > clauses.size do
-            group := group.push (Unhygienic.run `(Lean.Parser.Term.matchAltExpr|
-              | $wildcards,* => $result))
-          result := Unhygienic.run `(match $[$exprs:term],* with $group:matchAlt*)
+          result ← unguardedMatch clauses cases exprs wildcards start stop result
           stop := start
       return withSpan info.info result
-    pure (Unhygienic.run `(match $[$exprs:term],* with $cases:matchAlt*))
+    let error ← contextual ``Except.error ``Lynx.Result.error
+    let fallback := Unhygienic.run `($error
+      (Lynx.Exception.error (Lynx.Term.atom "function_clause")))
+    unguardedMatch clauses cases exprs wildcards 0 cases.size fallback
   | _ => throw s!"unsupported {if pattern then "pattern" else "term"} kind '{kind}'"
   return withSpan info.info result
 
