@@ -26,6 +26,11 @@ public def «iolist_to_binary/1» (value : Term) : Except Exception Term :=
   | some bytes => .ok (.bitstring bytes 0 (Term.Bitstring.valid_aligned bytes))
   | none => .error (.error (.atom "badarg"))
 
+/-- The list of Unicode scalar code points of an atom's name. -/
+@[expose] public def «atom_to_list/1» : Term → Except Exception Term
+  | .atom name => .ok (Term.list (name.toList.map fun char => .integer char.toNat))
+  | _ => .error (.error (.atom "badarg"))
+
 /-- Decimal formatting of an arbitrary Erlang integer. -/
 @[expose] public def «integer_to_binary/1» : Term → Except Exception Term
   | .integer value => .ok (.bitstring (toString value).toUTF8 0 (Term.Bitstring.valid_aligned _))
@@ -917,5 +922,143 @@ public theorem iolist_to_binary_byte_cons (byte : Int) (tail : Term) (bytes : By
   cases ht : iodataBytes tail <;> simp [«iolist_to_binary/1», ht] at returned
   subst bytes
   simp [«iolist_to_binary/1», iodataBytes, lower, upper, ht]
+
+/-! ### `atom_to_list/1` properties -/
+
+public theorem atom_to_list_atom (name : String) :
+    «atom_to_list/1» (.atom name) =
+      .ok (Term.list (name.toList.map fun char => .integer char.toNat)) := rfl
+
+public theorem atom_to_list_badarg {term : Term} (notAtom : ∀ name, term ≠ .atom name) :
+    «atom_to_list/1» term = .error (.error (.atom "badarg")) := by
+  cases term <;> simp_all [«atom_to_list/1»]
+
+public theorem atom_to_list_ok_iff (term result : Term) :
+    «atom_to_list/1» term = .ok result ↔
+      ∃ name, term = .atom name ∧
+        result = Term.list (name.toList.map fun char => .integer char.toNat) := by
+  cases term <;> simp [«atom_to_list/1», eq_comm]
+
+public theorem atom_to_list_error_iff (term : Term) (exception : Exception) :
+    «atom_to_list/1» term = .error exception ↔
+      (∀ name, term ≠ .atom name) ∧ exception = .error (.atom "badarg") := by
+  cases term <;> simp [«atom_to_list/1», eq_comm]
+
+/-- Every element returned by `atom_to_list/1` is an integer Unicode scalar code point. -/
+public theorem atom_to_list_codepoints (name : String) :
+    ∃ codes : List Char,
+      «atom_to_list/1» (.atom name) = .ok (Term.list (codes.map fun c => .integer c.toNat)) ∧
+        ∀ c ∈ codes, 0 ≤ (c.toNat : Int) ∧ (c.toNat : Int) ≤ 0x10ffff ∧
+          ((c.toNat : Int) < 0xd800 ∨ 0xdfff < (c.toNat : Int)) := by
+  refine ⟨name.toList, rfl, fun c _ => ?_⟩
+  have hv := c.valid
+  simp only [Char.toNat]
+  rcases hv with h | h <;> omega
+
+private theorem charOfNat_toNat (b : UInt8) : (Char.ofNat b.toNat).toNat = b.toNat := by
+  have hb : b.toNat < 256 := b.toNat_lt
+  have hv : Nat.isValidChar b.toNat := Or.inl (by omega)
+  simp only [Char.ofNat, hv, ↓reduceDIte, Char.ofNatAux, Char.toNat]
+  rfl
+
+/-- Converting a Latin-1 binary (of at most 255 bytes) to an atom and back to a list
+recovers its byte values as integer code points. -/
+public theorem atom_to_list_binary_to_atom_latin1 (bytes : List UInt8)
+    (valid : Term.Bitstring.Valid ⟨bytes.toArray⟩ 0) (short : bytes.length ≤ 255) :
+    («binary_to_atom/2» (.bitstring ⟨bytes.toArray⟩ 0 valid) (.atom "latin1") >>= «atom_to_list/1») =
+      .ok (Term.list (bytes.map fun b => .integer b.toNat)) := by
+  have size : ¬(ByteArray.mk bytes.toArray).size > 255 := by
+    have : (ByteArray.mk bytes.toArray).size = bytes.length := by simp [ByteArray.size]
+    omega
+  simp only [«binary_to_atom/2», size, ↓reduceIte, Except.ok_bind, «atom_to_list/1»,
+    toList_eq_data, String.toList_ofList, List.map_map]
+  congr 2
+  apply List.map_congr_left
+  intro b _
+  simp only [Function.comp_def, charOfNat_toNat]
+
+/-- Converting an ASCII UTF-8 binary (of at most 255 bytes) to an atom and back to a list
+recovers its byte values as integer code points. -/
+public theorem atom_to_list_binary_to_atom_ascii (bytes : List UInt8)
+    (valid : Term.Bitstring.Valid ⟨bytes.toArray⟩ 0) (short : bytes.length ≤ 255)
+    (ascii : ∀ b ∈ bytes, b < 0x80) :
+    («binary_to_atom/1» (.bitstring ⟨bytes.toArray⟩ 0 valid) >>= «atom_to_list/1») =
+      .ok (Term.list (bytes.map fun b => .integer b.toNat)) := by
+  rw [binary_to_atom_ascii bytes valid short ascii]
+  simp only [Except.ok_bind, «atom_to_list/1», String.toList_ofList, List.map_map]
+  congr 2
+  apply List.map_congr_left
+  intro b _
+  simp only [Function.comp_def, charOfNat_toNat]
+
+/-- For Latin-1 atoms, `atom_to_binary/2` and `atom_to_list/1` agree elementwise on the
+atom's code points. -/
+public theorem atom_to_list_latin1_consistent (name : String)
+    (latin1 : name.toList.all (·.toNat < 256) = true) :
+    ∃ bytes : List UInt8,
+      «atom_to_binary/2» (.atom name) (.atom "latin1") =
+        .ok (.bitstring ⟨bytes.toArray⟩ 0 (Term.Bitstring.valid_aligned _)) ∧
+      «atom_to_list/1» (.atom name) = .ok (Term.list (bytes.map fun b => .integer b.toNat)) := by
+  refine ⟨name.toList.map (UInt8.ofNat ·.toNat), ?_, ?_⟩
+  · simp [«atom_to_binary/2», latin1]
+  · simp only [«atom_to_list/1», List.map_map]
+    congr 2
+    apply List.map_congr_left
+    intro c mc
+    have hc : c.toNat < 256 := by
+      have := List.all_eq_true.mp latin1 c mc
+      simpa using this
+    simp [Nat.mod_eq_of_lt hc]
+
+private theorem ascii_toUTF8 (cs : List Char) (ascii : ∀ c ∈ cs, c.toNat < 128) :
+    (String.ofList cs).toUTF8 = ⟨(cs.map (UInt8.ofNat ·.toNat)).toArray⟩ := by
+  have enc : cs.utf8Encode = (cs.map (UInt8.ofNat ·.toNat)).toByteArray := by
+    induction cs with
+    | nil => rfl
+    | cons c cs ih =>
+      have hc : c.toNat < 128 := ascii c (by simp)
+      have hle : c.val.toNat ≤ 127 := by change c.val.toNat < 128 at hc; omega
+      have hcEnc : String.utf8EncodeChar c = [UInt8.ofNat c.toNat] := by
+        rw [String.utf8EncodeChar]
+        simp only [hle, ↓reduceIte]
+        rfl
+      rw [List.utf8Encode_cons, List.utf8Encode_singleton, hcEnc, ih (fun x mx => ascii x (by simp [mx]))]
+      change [UInt8.ofNat c.toNat].toByteArray ++ (cs.map (UInt8.ofNat ·.toNat)).toByteArray =
+        ([UInt8.ofNat c.toNat] ++ cs.map (UInt8.ofNat ·.toNat)).toByteArray
+      rw [List.toByteArray_append]
+  apply bytes_of_toList
+  rw [String.toUTF8_eq_toByteArray, String.toByteArray_ofList, enc,
+    toList_eq_data, List.toList_data_toByteArray]
+
+/-- Roundtrip for ASCII atoms of at most 255 characters through `atom_to_binary/1`,
+`binary_to_atom/1`, and `atom_to_list/1`. -/
+public theorem atom_to_list_ascii_roundtrip (name : String)
+    (short : name.toList.length ≤ 255) (ascii : ∀ c ∈ name.toList, c.toNat < 128) :
+    («atom_to_binary/1» (.atom name) >>= «binary_to_atom/1» >>= «atom_to_list/1») =
+      «atom_to_list/1» (.atom name) := by
+  have bytesEq : name.toUTF8 = ⟨(name.toList.map (UInt8.ofNat ·.toNat)).toArray⟩ := by
+    have h := ascii_toUTF8 name.toList ascii
+    rw [String.ofList_toList] at h
+    exact h
+  have valid : Term.Bitstring.Valid ⟨(name.toList.map (UInt8.ofNat ·.toNat)).toArray⟩ 0 :=
+    Term.Bitstring.valid_aligned _
+  have bShort : (name.toList.map (UInt8.ofNat ·.toNat)).length ≤ 255 := by simpa using short
+  have bAscii : ∀ b ∈ name.toList.map (UInt8.ofNat ·.toNat), b < 0x80 := by
+    intro b mb
+    rw [List.mem_map] at mb
+    obtain ⟨c, mc, rfl⟩ := mb
+    have hc : c.toNat < 128 := ascii c mc
+    apply UInt8.lt_iff_toNat_lt.mpr
+    simpa [UInt8.toNat_ofNat, Nat.mod_eq_of_lt (by omega : c.toNat < 256)] using hc
+  have binEq : «atom_to_binary/1» (.atom name) =
+      .ok (.bitstring ⟨(name.toList.map (UInt8.ofNat ·.toNat)).toArray⟩ 0 valid) := by
+    simp only [«atom_to_binary/1», «atom_to_binary/2», bytesEq]
+  rw [binEq, Except.ok_bind, atom_to_list_binary_to_atom_ascii _ valid bShort bAscii]
+  simp only [«atom_to_list/1», List.map_map]
+  congr 2
+  apply List.map_congr_left
+  intro c mc
+  have hc : c.toNat < 256 := by have := ascii c mc; omega
+  simp [Nat.mod_eq_of_lt hc]
 
 end Erlang.erlang

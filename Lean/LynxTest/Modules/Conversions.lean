@@ -185,6 +185,84 @@ theorem binary_part_of_whole :
       .ok (.bitstring ⟨#[1, 2]⟩ 0) :=
   Erlang.erlang.binary_part_whole ⟨#[1, 2]⟩
 
+/-! ### `atom_to_list/1` properties and OTP 29.1 differential checks -/
+
+theorem atom_to_list_total_and_codepoints (name : String) :
+    ∃ codes : List Char,
+      Erlang.erlang.«atom_to_list/1» (.atom name) =
+        .ok (Term.list (codes.map fun c => .integer c.toNat)) ∧
+      ∀ c ∈ codes, 0 ≤ (c.toNat : Int) ∧ (c.toNat : Int) ≤ 0x10ffff ∧
+        ((c.toNat : Int) < 0xd800 ∨ 0xdfff < (c.toNat : Int)) :=
+  Erlang.erlang.atom_to_list_codepoints name
+
+theorem atom_to_list_rejects_non_atom {term : Term} (notAtom : ∀ name, term ≠ .atom name) :
+    Erlang.erlang.«atom_to_list/1» term = .error (.error (.atom "badarg")) :=
+  Erlang.erlang.atom_to_list_badarg notAtom
+
+theorem atom_to_list_latin1_roundtrip (bytes : List UInt8)
+    (valid : Term.Bitstring.Valid ⟨bytes.toArray⟩ 0) (short : bytes.length ≤ 255) :
+    (Erlang.erlang.«binary_to_atom/2» (.bitstring ⟨bytes.toArray⟩ 0 valid) (.atom "latin1") >>=
+        Erlang.erlang.«atom_to_list/1») =
+      .ok (Term.list (bytes.map fun b => .integer b.toNat)) :=
+  Erlang.erlang.atom_to_list_binary_to_atom_latin1 bytes valid short
+
+theorem atom_to_list_ascii_roundtrip (name : String)
+    (short : name.toList.length ≤ 255) (ascii : ∀ c ∈ name.toList, c.toNat < 128) :
+    (Erlang.erlang.«atom_to_binary/1» (.atom name) >>=
+        Erlang.erlang.«binary_to_atom/1» >>=
+        Erlang.erlang.«atom_to_list/1») =
+      Erlang.erlang.«atom_to_list/1» (.atom name) :=
+  Erlang.erlang.atom_to_list_ascii_roundtrip name short ascii
+
+theorem atom_to_list_latin1_consistent (name : String)
+    (latin1 : name.toList.all (·.toNat < 256) = true) :
+    ∃ bytes : List UInt8,
+      Erlang.erlang.«atom_to_binary/2» (.atom name) (.atom "latin1") =
+        .ok (.bitstring ⟨bytes.toArray⟩ 0 (Term.Bitstring.valid_aligned _)) ∧
+      Erlang.erlang.«atom_to_list/1» (.atom name) =
+        .ok (Term.list (bytes.map fun b => .integer b.toNat)) :=
+  Erlang.erlang.atom_to_list_latin1_consistent name latin1
+
+private meta def renderIntList : Except Exception Term → String
+  | .ok term =>
+    match Term.properList? term with
+    | some elems =>
+      let items := elems.mapM fun
+        | .integer n => some n
+        | _ => none
+      match items with
+      | some ints => toString ints
+      | none => "invalid"
+    | none => "invalid"
+  | .error (.error (.atom error)) => error
+  | _ => "invalid"
+
+private meta def atomToListCases : List (Term × String) := [
+  (.atom "", "[]"),
+  (.atom "abc", "[97, 98, 99]"),
+  (.atom "héllo", "[104, 233, 108, 108, 111]"),
+  (.atom "π", "[960]"),
+  (.atom "\u00e9", "[233]"),
+  (.atom "😀", "[128512]"),
+  (.integer 1, "badarg"),
+  (.float ⟨false, 0, 0⟩, "badarg"),
+  (Term.list [.integer 97, .integer 98, .integer 99], "badarg"),
+  (.bitstring ⟨#[1]⟩ 0 (Term.Bitstring.valid_aligned _), "badarg"),
+  (.nil, "badarg"),
+  (.tuple #[], "badarg"),
+  (.map [], "badarg"),
+  (.pid [], "badarg"),
+  (.reference [0], "badarg"),
+  (.function false "m" "f" 0 #[], "badarg")
+]
+
+#guard atomToListCases.all fun (input, expected) =>
+  renderIntList (Erlang.erlang.«atom_to_list/1» input) == expected
+
+#guard renderIntList
+    (Erlang.erlang.«binary_to_atom/2» (bytes [233]) (.atom "latin1") >>=
+      Erlang.erlang.«atom_to_list/1») == "[233]"
+
 end LynxTest.Modules.Conversions
 
 run_cmd do

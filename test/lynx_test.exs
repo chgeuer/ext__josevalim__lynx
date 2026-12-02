@@ -145,6 +145,22 @@ defmodule LynxTest do
         Lynx.verify(binary, [%{name: {:law, [Lynx.var(:x)]}, ensures: :missing, proof: "rfl"}])
       end
     end
+
+    test "verifies laws calling :erlang.atom_to_list/1" do
+      {:module, _module, binary, _} =
+        defmodule ConversionBifs do
+          @compile :debug_info
+
+          def atom_to_list_literal, do: :erlang.atom_to_list(:hi) == ~c"hi"
+        end
+
+      laws = [
+        %{name: {:atom_literal, []}, ensures: :atom_to_list_literal, proof: "rfl"}
+      ]
+
+      assert [%{status: :ok, diagnostics: []}, %{status: :ok, diagnostics: []}] =
+               Lynx.verify(binary, laws, cache: false)
+    end
   end
 
   describe "~LEAN" do
