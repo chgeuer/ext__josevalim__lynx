@@ -88,6 +88,26 @@ public def «list_to_bitstring/1» : Term → Except Exception Term
   | .integer value => .ok (.bitstring (toString value).toUTF8 0 (Term.Bitstring.valid_aligned _))
   | _ => .error (.error (.atom "badarg"))
 
+private def baseDigit (d : Nat) : UInt8 :=
+  UInt8.ofNat (if d < 10 then 48 + d else 55 + d)
+
+private def baseBytes (base : Nat) (hb : 2 ≤ base) (m : Nat) : List UInt8 :=
+  if m < base then [baseDigit m]
+  else baseBytes base hb (m / base) ++ [baseDigit (m % base)]
+decreasing_by exact Nat.div_lt_self (by omega) hb
+
+/-- Formatting of an arbitrary Erlang integer in base `2..36` using uppercase
+letters `A`–`Z` for digits `10..35`. Bases outside `2..36` and non-integers
+raise `badarg`. -/
+public def «integer_to_binary/2» : Term → Term → Except Exception Term
+  | .integer value, .integer base =>
+    if h : 2 ≤ base ∧ base ≤ 36 then
+      let digits := baseBytes base.toNat (by omega) value.natAbs
+      let bytes := if value < 0 then 45 :: digits else digits
+      .ok (.bitstring ⟨bytes.toArray⟩ 0 (Term.Bitstring.valid_aligned _))
+    else .error (.error (.atom "badarg"))
+  | _, _ => .error (.error (.atom "badarg"))
+
 /-- The name of an atom as UTF-8, or as Latin-1 when every character fits a byte. -/
 @[expose] public def «atom_to_binary/2» : Term → Term → Except Exception Term
   | .atom name, .atom "utf8" | .atom name, .atom "unicode" =>
@@ -203,6 +223,24 @@ public def «binary_to_integer/1» : Term → Except Exception Term
     | some value => .ok (.integer (if negative then -(value : Int) else value))
     | none => .error (.error (.atom "badarg"))
   | _ => .error (.error (.atom "badarg"))
+
+private def byteList? : Term → Option (List UInt8)
+  | .nil => some []
+  | .cons (.integer byte) tail =>
+    if 0 ≤ byte ∧ byte ≤ 255 then (UInt8.ofNat byte.toNat :: ·) <$> byteList? tail
+    else none
+  | _ => none
+
+/-- An optionally signed decimal integer from a proper list of ASCII byte code
+points (`0..255`), without whitespace, underscores, or out-of-byte code points. -/
+public def «list_to_integer/1» (value : Term) : Except Exception Term :=
+  match byteList? value with
+  | some bytes =>
+    let (negative, digits) := splitSign bytes
+    match digitsValue digits with
+    | some parsed => .ok (.integer (if negative then -(parsed : Int) else parsed))
+    | none => .error (.error (.atom "badarg"))
+  | none => .error (.error (.atom "badarg"))
 
 /-! The bytes of `ByteArray.toList`, defined by an index loop, are those of its array. -/
 
@@ -1517,5 +1555,236 @@ public theorem iolist_size_byte_cons (byte : Int) (tail : Term) (rest : Nat)
   cases ht : iodataSize tail <;> simp [«iolist_size/1», ht] at returned
   obtain ⟨rfl⟩ := by simpa using returned
   simp [«iolist_size/1», iodataSize, lower, upper, ht]
+
+/-! ### `list_to_integer/1` properties -/
+
+private theorem byteList?_of_bytes (bytes : List UInt8) :
+    byteList? (Term.list (bytes.map fun b => .integer b.toNat)) = some bytes := by
+  induction bytes with
+  | nil => rfl
+  | cons b bs ih =>
+    have h0 : (0 : Int) ≤ b.toNat := Int.natCast_nonneg _
+    have h255 : (b.toNat : Int) ≤ 255 := by have := b.toNat_lt; omega
+    simp only [List.map_cons, byteList?, h0, h255, and_self, ↓reduceIte, ih]
+    simp [UInt8.ofNat_toNat]
+
+/-- On proper lists of byte values `0..255`, `list_to_integer/1` agrees with
+`binary_to_integer/1` on the corresponding byte-aligned binary. -/
+public theorem list_to_integer_eq_binary_to_integer (bytes : List UInt8)
+    (valid : Term.Bitstring.Valid ⟨bytes.toArray⟩ 0) :
+    «list_to_integer/1» (Term.list (bytes.map fun b => .integer b.toNat)) =
+      «binary_to_integer/1» (.bitstring ⟨bytes.toArray⟩ 0 valid) := by
+  simp only [«list_to_integer/1», byteList?_of_bytes, «binary_to_integer/1», toList_eq_data]
+
+/-- `list_to_integer/1` reads back the decimal text produced by `integer_to_binary/1`. -/
+public theorem list_to_integer_integer_to_binary (n : Int) :
+    («integer_to_binary/1» (.integer n) >>= fun
+      | .bitstring bytes 0 _ =>
+        «list_to_integer/1» (Term.list (bytes.toList.map fun b => .integer b.toNat))
+      | _ => .error (.error (.atom "badarg"))) = .ok (.integer n) := by
+  obtain ⟨first, rest, eq, _, _⟩ := integer_to_binary_decimal n
+  have roundtrip := binary_to_integer_integer_to_binary n
+  rw [eq, Except.ok_bind] at roundtrip ⊢
+  rw [← roundtrip]
+  have hlist := list_to_integer_eq_binary_to_integer ((if n < 0 then [45] else []) ++ first :: rest)
+    (Term.Bitstring.valid_aligned _)
+  simp only [List.map_append, List.map_cons] at hlist
+  simpa [toList_eq_data] using hlist
+
+public theorem list_to_integer_nil :
+    «list_to_integer/1» .nil = .error (.error (.atom "badarg")) := by
+  simp [«list_to_integer/1», byteList?, splitSign, digitsValue]
+
+public theorem list_to_integer_badarg_non_list {value : Term}
+    (notNil : value ≠ .nil) (notCons : ∀ head tail, value ≠ .cons head tail) :
+    «list_to_integer/1» value = .error (.error (.atom "badarg")) := by
+  cases value <;> simp_all [«list_to_integer/1», byteList?]
+
+public theorem list_to_integer_decimal (digits : List UInt8) (neg : Bool)
+    (nonempty : digits ≠ []) (allDigits : ∀ b ∈ digits, 48 ≤ b ∧ b ≤ 57) :
+    «list_to_integer/1»
+        (Term.list (((if neg then ([45] : List UInt8) else []) ++ digits).map
+          fun (b : UInt8) => .integer b.toNat)) =
+      .ok (.integer (let n : Nat := digits.foldl (fun (acc : Nat) (b : UInt8) => acc * 10 + (b.toNat - 48)) 0
+        if neg then -(n : Int) else n)) := by
+  have hdigits : ∀ b ∈ digits, isDigit b = true := by
+    intro b hb
+    obtain ⟨h1, h2⟩ := allDigits b hb
+    simp [isDigit, h1, h2]
+  have hdv : digitsValue digits =
+      some (digits.foldl (fun (acc : Nat) (b : UInt8) => acc * 10 + (b.toNat - 48)) 0) :=
+    digitsValue_eq nonempty hdigits
+  have hsplit : splitSign ((if neg then ([45] : List UInt8) else []) ++ digits) = (neg, digits) := by
+    cases neg
+    · obtain ⟨b, rest, rfl⟩ := List.exists_cons_of_ne_nil nonempty
+      have hb := hdigits b (by simp)
+      simp only [Bool.false_eq_true, ↓reduceIte, List.nil_append]
+      unfold splitSign
+      split
+      · rename_i eq; cases eq; simp [isDigit] at hb
+      · rename_i eq; cases eq; simp [isDigit] at hb
+      · rfl
+    · rfl
+  simp only [«list_to_integer/1», byteList?_of_bytes, hsplit, hdv]
+
+/-! ### `integer_to_binary/2` properties -/
+
+private theorem baseBytes_ten (hb : 2 ≤ 10) (m : Nat) : baseBytes 10 hb m = decimalBytes m := by
+  induction m using Nat.strongRecOn with
+  | ind m ih =>
+    rw [baseBytes, decimalBytes]
+    split
+    · rename_i hlt
+      simp [baseDigit, hlt]
+    · rename_i hge
+      have hm : m % 10 < 10 := Nat.mod_lt _ (by decide)
+      rw [ih (m / 10) (by omega)]
+      simp [baseDigit, hm]
+
+/-- Base-10 `integer_to_binary/2` agrees with `integer_to_binary/1` for every integer. -/
+public theorem integer_to_binary_2_base10 (n : Int) :
+    «integer_to_binary/2» (.integer n) (.integer 10) = «integer_to_binary/1» (.integer n) := by
+  have hrange : (2 : Int) ≤ 10 ∧ (10 : Int) ≤ 36 := by omega
+  have h10 : (10 : Int).toNat = 10 := rfl
+  have h2 : (2 : Nat) ≤ (10 : Int).toNat := by omega
+  have repr (m : Nat) : m.repr.toByteArray = (decimalBytes m).toByteArray := repr_bytes m
+  simp only [«integer_to_binary/2», hrange, and_self, ↓reduceDIte, «integer_to_binary/1»,
+    String.toUTF8_eq_toByteArray, Int.toString_eq_repr, Int.repr_eq_ite]
+  have hb : ∀ m, baseBytes (10 : Int).toNat h2 m = decimalBytes m := by
+    intro m
+    have := baseBytes_ten (by decide) m
+    simpa [h10] using this
+  by_cases nonneg : 0 ≤ n
+  · have hn : ¬n < 0 := by omega
+    have hnat : n.natAbs = n.toNat := by omega
+    have hbytes : n.toNat.repr.toByteArray = ⟨(decimalBytes n.toNat).toArray⟩ := by
+      apply bytes_of_toList
+      rw [repr, toList_eq_data, List.toList_data_toByteArray]
+    simp only [nonneg, hn, ↓reduceIte, hb, hnat, hbytes]
+  · have hn : n < 0 := by omega
+    have hnat : n.natAbs = (-n).toNat := by omega
+    have hbytes : ("-" ++ (-n).toNat.repr).toByteArray =
+        ⟨(45 :: decimalBytes (-n).toNat).toArray⟩ := by
+      apply bytes_of_toList
+      have sign : ("-" : String).toByteArray.data.toList = [45] := by decide
+      rw [String.toByteArray_append, toList_eq_data, ByteArray.data_append,
+        Array.toList_append, sign, ← toList_eq_data, repr, toList_eq_data,
+        List.toList_data_toByteArray]
+      rfl
+    simp only [nonneg, hn, ↓reduceIte, hb, hnat, hbytes]
+
+public theorem integer_to_binary_2_bad_base (value : Term) {base : Int}
+    (outOfRange : base < 2 ∨ 36 < base) :
+    «integer_to_binary/2» value (.integer base) = .error (.error (.atom "badarg")) := by
+  have h : ¬(2 ≤ base ∧ base ≤ 36) := by omega
+  cases value <;> simp [«integer_to_binary/2», h]
+
+public theorem integer_to_binary_2_badarg (value base : Term)
+    (invalid : (∀ n, value ≠ .integer n) ∨ (∀ b, base ≠ .integer b)) :
+    «integer_to_binary/2» value base = .error (.error (.atom "badarg")) := by
+  cases value <;> cases base <;> simp_all [«integer_to_binary/2»]
+
+private theorem baseBytes_ne_nil (base : Nat) (hb : 2 ≤ base) (m : Nat) :
+    baseBytes base hb m ≠ [] := by
+  rw [baseBytes]; split <;> simp
+
+private theorem baseDigit_valid {d base : Nat} (hb : base ≤ 36) (hd : d < base) :
+    (48 ≤ (baseDigit d).toNat ∧ (baseDigit d).toNat ≤ 57) ∨
+      (65 ≤ (baseDigit d).toNat ∧ (baseDigit d).toNat ≤ 90) := by
+  simp only [baseDigit]
+  split
+  · left; simp [UInt8.toNat_ofNat]; omega
+  · right; simp [UInt8.toNat_ofNat]; omega
+
+private theorem baseBytes_valid (base : Nat) (hb2 : 2 ≤ base) (hb36 : base ≤ 36) (m : Nat) :
+    ∀ b ∈ baseBytes base hb2 m,
+      (48 ≤ b.toNat ∧ b.toNat ≤ 57) ∨ (65 ≤ b.toNat ∧ b.toNat ≤ 90) := by
+  induction m using Nat.strongRecOn with
+  | ind m ih =>
+    rw [baseBytes]
+    split
+    · rename_i hlt
+      intro b mem
+      rw [List.mem_singleton] at mem
+      subst mem
+      exact baseDigit_valid hb36 hlt
+    · intro b mem
+      simp only [List.mem_append, List.mem_singleton] at mem
+      rcases mem with mem | rfl
+      · exact ih (m / base) (Nat.div_lt_self (by omega) hb2) b mem
+      · exact baseDigit_valid hb36 (Nat.mod_lt m (by omega))
+
+public theorem integer_to_binary_2_digits (n : Int) {base : Int}
+    (lower : 2 ≤ base) (upper : base ≤ 36) :
+    ∃ digits : List UInt8,
+      «integer_to_binary/2» (.integer n) (.integer base) =
+        .ok (.bitstring ⟨((if n < 0 then [45] else []) ++ digits).toArray⟩ 0
+          (Term.Bitstring.valid_aligned _)) ∧
+      digits ≠ [] ∧
+      ∀ d ∈ digits, (48 ≤ d.toNat ∧ d.toNat ≤ 57) ∨ (65 ≤ d.toNat ∧ d.toNat ≤ 90) := by
+  have hrange : 2 ≤ base ∧ base ≤ 36 := ⟨lower, upper⟩
+  refine ⟨baseBytes base.toNat (by omega) n.natAbs, ?_, baseBytes_ne_nil _ _ _,
+    baseBytes_valid _ (by omega) (by omega) _⟩
+  simp only [«integer_to_binary/2», hrange, and_self, ↓reduceDIte]
+  split <;> rfl
+
+public theorem integer_to_binary_2_small (n : Nat) {base : Int}
+    (lower : 2 ≤ base) (upper : base ≤ 36) (lt : n < base.toNat) :
+    «integer_to_binary/2» (.integer n) (.integer base) =
+      .ok (.bitstring ⟨#[UInt8.ofNat (if n < 10 then 48 + n else 55 + n)]⟩ 0
+        (Term.Bitstring.valid_aligned _)) := by
+  have hrange : 2 ≤ base ∧ base ≤ 36 := ⟨lower, upper⟩
+  have hn : ¬(n : Int) < 0 := by omega
+  have hnat : (n : Int).natAbs = n := Int.natAbs_natCast n
+  simp only [«integer_to_binary/2», hrange, and_self, ↓reduceDIte, hn, ↓reduceIte, hnat]
+  unfold baseBytes
+  simp [lt, baseDigit]
+
+private theorem baseBytes_step (base : Nat) (hb : 2 ≤ base) (n : Nat) (h : ¬n < base) :
+    baseBytes base hb n = baseBytes base hb (n / base) ++ [baseDigit (n % base)] := by
+  rw [baseBytes]
+  simp [h]
+
+public theorem integer_to_binary_2_step (n : Nat) {base : Int}
+    (lower : 2 ≤ base) (upper : base ≤ 36) (ge : base.toNat ≤ n) (bytes : ByteArray)
+    (quot : «integer_to_binary/2» (.integer ((n / base.toNat : Nat) : Int)) (.integer base) =
+      .ok (.bitstring bytes 0 (Term.Bitstring.valid_aligned bytes))) :
+    «integer_to_binary/2» (.integer n) (.integer base) =
+      .ok (.bitstring
+        (bytes ++ ⟨#[UInt8.ofNat (let d := n % base.toNat; if d < 10 then 48 + d else 55 + d)]⟩)
+        0 (Term.Bitstring.valid_aligned _)) := by
+  have hrange : 2 ≤ base ∧ base ≤ 36 := ⟨lower, upper⟩
+  have hq : ¬((n / base.toNat : Nat) : Int) < 0 := Int.not_lt.mpr (Int.natCast_nonneg _)
+  have hqnat : ((n / base.toNat : Nat) : Int).natAbs = n / base.toNat := Int.natAbs_natCast _
+  simp only [«integer_to_binary/2», hrange, and_self, ↓reduceDIte, hq, ↓reduceIte, hqnat,
+    Except.ok.injEq, Term.bitstring.injEq] at quot
+  obtain ⟨hqbytes, -⟩ := quot
+  have hn : ¬(n : Int) < 0 := Int.not_lt.mpr (Int.natCast_nonneg _)
+  have hnat : (n : Int).natAbs = n := Int.natAbs_natCast n
+  have hnotlt : ¬n < base.toNat := by omega
+  simp only [«integer_to_binary/2», hrange, and_self, ↓reduceDIte, hn, ↓reduceIte, hnat,
+    baseBytes_step _ _ n hnotlt]
+  congr 2
+  apply ByteArray.ext
+  rw [← hqbytes]
+  simp [ByteArray.data_append, baseDigit]
+
+public theorem integer_to_binary_2_neg (n : Int) {base : Int} (neg : n < 0)
+    (lower : 2 ≤ base) (upper : base ≤ 36) (bytes : ByteArray)
+    (pos : «integer_to_binary/2» (.integer (-n)) (.integer base) =
+      .ok (.bitstring bytes 0 (Term.Bitstring.valid_aligned bytes))) :
+    «integer_to_binary/2» (.integer n) (.integer base) =
+      .ok (.bitstring (⟨#[45]⟩ ++ bytes) 0 (Term.Bitstring.valid_aligned _)) := by
+  have hrange : 2 ≤ base ∧ base ≤ 36 := ⟨lower, upper⟩
+  have hpos : ¬(-n) < 0 := by omega
+  have hnat : (-n).natAbs = n.natAbs := Int.natAbs_neg n
+  simp only [«integer_to_binary/2», hrange, and_self, ↓reduceDIte, hpos, ↓reduceIte, hnat,
+    Except.ok.injEq, Term.bitstring.injEq] at pos
+  obtain ⟨hpbytes, -⟩ := pos
+  simp only [«integer_to_binary/2», hrange, and_self, ↓reduceDIte, neg, ↓reduceIte]
+  congr 2
+  apply ByteArray.ext
+  rw [← hpbytes]
+  simp [ByteArray.data_append]
 
 end Erlang.erlang

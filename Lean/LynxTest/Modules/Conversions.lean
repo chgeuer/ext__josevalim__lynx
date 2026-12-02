@@ -514,6 +514,98 @@ private meta def iolistSizeCases : List (Term × String) := [
   rendered (Erlang.erlang.«iolist_size/1» input) == expected &&
     rendered (Erlang.erlang.«iolist_to_binary/1» input >>= Erlang.erlang.«byte_size/1») == expected
 
+/-! ### `list_to_integer/1` properties and OTP 29.1 differential checks -/
+
+theorem list_to_integer_agrees_with_binary_to_integer (bytes : List UInt8)
+    (valid : Term.Bitstring.Valid ⟨bytes.toArray⟩ 0) :
+    Erlang.erlang.«list_to_integer/1» (Term.list (bytes.map fun b => .integer b.toNat)) =
+      Erlang.erlang.«binary_to_integer/1» (.bitstring ⟨bytes.toArray⟩ 0 valid) :=
+  Erlang.erlang.list_to_integer_eq_binary_to_integer bytes valid
+
+theorem list_to_integer_roundtrip (n : Int) :
+    (Erlang.erlang.«integer_to_binary/1» (.integer n) >>= fun
+      | .bitstring bytes 0 _ =>
+        Erlang.erlang.«list_to_integer/1» (Term.list (bytes.toList.map fun b => .integer b.toNat))
+      | _ => .error (.error (.atom "badarg"))) = .ok (.integer n) :=
+  Erlang.erlang.list_to_integer_integer_to_binary n
+
+private meta def charList (text : String) : Term :=
+  Term.list (text.toList.map fun c => .integer c.toNat)
+
+private meta def listToIntegerCases : List (Term × String) := [
+  (charList "0", "0"),
+  (charList "+12", "12"),
+  (charList "-12", "-12"),
+  (charList "+0", "0"),
+  (charList "-0", "0"),
+  (charList "007", "7"),
+  (charList "-007", "-7"),
+  (charList "123456789012345678901234567890", "123456789012345678901234567890"),
+  (charList "-123456789012345678901234567890", "-123456789012345678901234567890"),
+  (.nil, "badarg"),
+  (charList "+", "badarg"),
+  (charList "-", "badarg"),
+  (charList "--1", "badarg"),
+  (charList "+-1", "badarg"),
+  (charList " 1", "badarg"),
+  (charList "1 ", "badarg"),
+  (charList "1_000", "badarg"),
+  (charList "1.0", "badarg"),
+  (charList "0x10", "badarg"),
+  (Term.list [.integer 256], "badarg"),
+  (Term.list [.integer 233], "badarg"),
+  (Term.list [.integer (-1)], "badarg"),
+  (Term.list [.integer 0], "badarg"),
+  (Term.list [.integer 47], "badarg"),
+  (Term.list [.integer 58], "badarg"),
+  (Term.list [.float ⟨false, 0, 0⟩], "badarg"),
+  (.cons (.integer 49) (.integer 50), "badarg"),
+  (.cons (.integer 49) (.integer 0), "badarg"),
+  (binary "123", "badarg"),
+  (.integer 123, "badarg"),
+  (.atom "a123", "badarg")
+]
+
+#guard listToIntegerCases.all fun (input, expected) =>
+  rendered (Erlang.erlang.«list_to_integer/1» input) == expected
+
+/-! ### `integer_to_binary/2` properties and OTP 29.1 differential checks -/
+
+theorem integer_to_binary_2_base10_eq (n : Int) :
+    Erlang.erlang.«integer_to_binary/2» (.integer n) (.integer 10) =
+      Erlang.erlang.«integer_to_binary/1» (.integer n) :=
+  Erlang.erlang.integer_to_binary_2_base10 n
+
+theorem integer_to_binary_2_rejects_bad_base (value : Term) {base : Int}
+    (outOfRange : base < 2 ∨ 36 < base) :
+    Erlang.erlang.«integer_to_binary/2» value (.integer base) = .error (.error (.atom "badarg")) :=
+  Erlang.erlang.integer_to_binary_2_bad_base value outOfRange
+
+private meta def integerToBinary2Cases : List (Term × Term × String) := [
+  (.integer 0, .integer 2, "0"),
+  (.integer 0, .integer 10, "0"),
+  (.integer 0, .integer 36, "0"),
+  (.integer 255, .integer 2, "11111111"),
+  (.integer 255, .integer 16, "FF"),
+  (.integer 1295, .integer 36, "ZZ"),
+  (.integer (-5), .integer 2, "-101"),
+  (.integer (-255), .integer 16, "-FF"),
+  (.integer (-35), .integer 36, "-Z"),
+  (.integer 123456789012345678901234567890, .integer 36, "BYW97UM9S91DLZ68TSI"),
+  (.integer 10, .integer 1, "badarg"),
+  (.integer 10, .integer 0, "badarg"),
+  (.integer 10, .integer (-2), "badarg"),
+  (.integer 10, .integer 37, "badarg"),
+  (.float ⟨false, 0, 0⟩, .integer 10, "badarg"),
+  (.atom "foo", .integer 10, "badarg"),
+  (.integer 10, .float ⟨false, 0, 0⟩, "badarg"),
+  (.integer 10, .atom "hex", "badarg"),
+  (.atom "foo", .integer 1, "badarg")
+]
+
+#guard integerToBinary2Cases.all fun (n, base, expected) =>
+  rendered (Erlang.erlang.«integer_to_binary/2» n base) == expected
+
 end LynxTest.Modules.Conversions
 
 run_cmd do

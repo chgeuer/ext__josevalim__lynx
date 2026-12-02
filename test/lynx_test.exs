@@ -231,10 +231,15 @@ defmodule LynxTest do
              ] = Lynx.verify(binary, laws, cache: false)
     end
 
-    test "verifies laws calling :erlang.list_to_tuple/1 and :erlang.iolist_size/1" do
+    test "verifies laws calling :erlang.list_to_integer/1, :erlang.list_to_tuple/1, :erlang.iolist_size/1, and :erlang.integer_to_binary/2" do
       {:module, _module, binary, _} =
         defmodule MoreConversionBifs do
           @compile :debug_info
+
+          def list_to_integer_digit_requires(d) when is_integer(d), do: d >= ?0 and d <= ?9
+          def list_to_integer_digit_requires(_), do: false
+
+          def list_to_integer_digit_ensures(d), do: :erlang.list_to_integer([d]) == d - ?0
 
           def list_to_tuple_roundtrip(t) when is_tuple(t),
             do: :erlang.list_to_tuple(:erlang.tuple_to_list(t)) === t
@@ -245,9 +250,57 @@ defmodule LynxTest do
             do: :erlang.iolist_size(x) == byte_size(:erlang.iolist_to_binary(x))
 
           def iolist_size_matches_binary(_), do: true
+
+          def integer_to_binary_base16(neg) when is_boolean(neg),
+            do:
+              :erlang.integer_to_binary(if(neg, do: -255, else: 255), 16) ===
+                if(neg, do: "-FF", else: "FF")
+
+          def integer_to_binary_base16(_), do: true
+
+          def integer_to_binary_base10_matches(n) when is_integer(n),
+            do: :erlang.integer_to_binary(n, 10) === :erlang.integer_to_binary(n)
+
+          def integer_to_binary_base10_matches(_), do: true
         end
 
       laws = [
+        %{
+          name: {:list_to_integer_digit_law, [Lynx.var(:d)]},
+          requires: :list_to_integer_digit_requires,
+          ensures: :list_to_integer_digit_ensures,
+          proof: ~LEAN"""
+          cases d with
+          | integer v =>
+            simp only [«list_to_integer_digit_requires/1»] at requires
+            by_cases h48 : 48 ≤ v
+            · by_cases h57 : v ≤ 57
+              · have hlist :
+                    ([UInt8.ofNat v.toNat].map fun b => Lynx.Term.integer b.toNat) =
+                      [Lynx.Term.integer v] := by
+                  simp only [List.map_cons, List.map_nil, List.cons.injEq, Lynx.Term.integer.injEq,
+                    and_true]
+                  have hlt : v.toNat < 256 := by omega
+                  simp [Nat.mod_eq_of_lt hlt]
+                  omega
+                have hd := Erlang.erlang.list_to_integer_decimal [UInt8.ofNat v.toNat] false
+                  (by simp) (by
+                    intro b hb
+                    simp only [List.mem_singleton] at hb
+                    subst hb
+                    have hlt : v.toNat < 256 := by omega
+                    constructor <;> apply UInt8.le_iff_toNat_le.mpr <;>
+                      simp [Nat.mod_eq_of_lt hlt] <;> omega)
+                simp only [Bool.false_eq_true, ↓reduceIte, List.nil_append, hlist,
+                  List.foldl_cons, List.foldl_nil, Nat.zero_mul, Nat.zero_add] at hd
+                have hlt : v.toNat < 256 := by omega
+                simp [«list_to_integer_digit_ensures/1», hd, Nat.mod_eq_of_lt hlt]
+                omega
+              · simp [h48, h57] at requires
+            · simp [h48] at requires
+          | _ => simp [«list_to_integer_digit_requires/1»] at requires
+          """
+        },
         %{
           name: {:list_to_tuple_roundtrip_law, [Lynx.var(:t)]},
           ensures: :list_to_tuple_roundtrip,
@@ -271,6 +324,43 @@ defmodule LynxTest do
                 Erlang.erlang.iolist_to_binary_binary, Erlang.erlang.«byte_size/1»]
             · simp [«iolist_size_matches_binary/1»]
           | _ => simp [«iolist_size_matches_binary/1»]
+          """
+        },
+        %{
+          name: {:integer_to_binary_base16_law, [Lynx.var(:neg)]},
+          ensures: :integer_to_binary_base16,
+          proof: ~LEAN"""
+          have h1 := Erlang.erlang.integer_to_binary_2_small 15 (base := 16)
+            (by decide) (by decide) (by decide)
+          have h2 := Erlang.erlang.integer_to_binary_2_step 255 (base := 16)
+            (by decide) (by decide) (by decide) _ h1
+          have h3 := Erlang.erlang.integer_to_binary_2_neg (-255) (base := 16)
+            (by decide) (by decide) (by decide) _ (by simpa using h2)
+          by_cases ht : neg = .atom "true"
+          · subst ht
+            simp [«integer_to_binary_base16/1», h3]
+            rfl
+          · by_cases hf : neg = .atom "false"
+            · subst hf
+              have h2' : Erlang.erlang.«integer_to_binary/2» (.integer 255) (.integer 16) =
+                  .ok (.bitstring (⟨#[UInt8.ofNat 70]⟩ ++ ⟨#[UInt8.ofNat 70]⟩) 0
+                    (Lynx.Term.Bitstring.valid_aligned _)) := by
+                simpa using h2
+              simp [«integer_to_binary_base16/1», h2']
+              rfl
+            · cases neg <;> simp [«integer_to_binary_base16/1», Erlang.erlang.«is_boolean/1»] at * <;> contradiction
+          """
+        },
+        %{
+          name: {:integer_to_binary_base10_matches_law, [Lynx.var(:n)]},
+          ensures: :integer_to_binary_base10_matches,
+          proof: ~LEAN"""
+          cases n with
+          | integer v =>
+            simp [«integer_to_binary_base10_matches/1»,
+              Erlang.erlang.integer_to_binary_2_base10,
+              Erlang.erlang.«integer_to_binary/1»]
+          | _ => simp [«integer_to_binary_base10_matches/1»]
           """
         }
       ]
